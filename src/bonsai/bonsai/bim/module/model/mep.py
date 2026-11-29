@@ -21,8 +21,9 @@ import json
 import re
 import weakref
 from copy import copy
+from types import SimpleNamespace
 from math import acos, cos, degrees, pi, radians, sin, tan
-from typing import ClassVar
+from typing import ClassVar, Union
 
 import bpy
 import ifcopenshell.api.geometry
@@ -1098,6 +1099,8 @@ class MEPAddTransition(bpy.types.Operator, tool.Ifc.Operator):
             body = ifcopenshell.util.representation.get_context(ifc_file, "Model", "Body", "MODEL_VIEW")
             # Will implicitly remove `mesh`.
             tool.Model.replace_object_ifc_representation(body, obj, rep)
+            # Reimporting the representation of a type replaces its Blender object.
+            obj = tool.Ifc.get_object(transition_type)
             pset = ifcopenshell.api.pset.add_pset(tool.Ifc.get(), product=transition_type, name="BBIM_Fitting")
             ifcopenshell.api.pset.edit_pset(
                 tool.Ifc.get(),
@@ -1135,6 +1138,38 @@ class MEPAddTransition(bpy.types.Operator, tool.Ifc.Operator):
         ifcopenshell.api.system.connect_port(ifc_file, port1=ports[0], port2=start_port, direction="NOTDEFINED")
         ifcopenshell.api.system.connect_port(ifc_file, port1=ports[1], port2=end_port, direction="NOTDEFINED")
         return {"FINISHED"}
+
+
+def align_segments_roll_for_bend(start_object: bpy.types.Object, end_object: bpy.types.Object) -> None:
+    """Roll two segments around their axes so the bend plane normal is the local X axis of both.
+
+    A bend requires the segments to differ only by a rotation around a shared lateral axis.
+    Segments drawn in 3D get an arbitrary roll, which doesn't matter for circular profiles,
+    so it is safe to change it for them.
+    """
+    z_axes = [o.matrix_world.col[2].to_3d().normalized() for o in (start_object, end_object)]
+    normal = z_axes[0].cross(z_axes[1])
+    if normal.length < 1e-6:
+        return
+    normal.normalize()
+
+    def get_lateral_axis(obj: bpy.types.Object) -> Union[int, None]:
+        for i in range(2):
+            if tool.Cad.is_x(abs(obj.matrix_world.col[i].to_3d().normalized().dot(normal)), 1):
+                return i
+
+    start_axis, end_axis = get_lateral_axis(start_object), get_lateral_axis(end_object)
+    if start_axis is not None and start_axis == end_axis:
+        return
+
+    for obj, z_axis in zip((start_object, end_object), z_axes):
+        if get_lateral_axis(obj) == 0:
+            continue
+        matrix = Matrix((normal, z_axis.cross(normal), z_axis)).transposed().to_4x4()
+        matrix.translation = obj.matrix_world.translation
+        obj.matrix_world = matrix
+        bpy.context.view_layer.update()
+        bonsai.core.geometry.edit_object_placement(tool.Ifc, tool.Geometry, tool.Surveyor, obj=obj)
 
 
 class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
@@ -1200,6 +1235,9 @@ class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
         else:
             self.report({"ERROR"}, "Two IFC elements should be provided for the bend.")
             return {"CANCELLED"}
+
+        if tool.Model.get_flow_segment_profile(start_element).is_a("IfcCircleProfileDef"):
+            align_segments_roll_for_bend(start_object, end_object)
 
         # check rotation difference
         def rotation_difference_check():
@@ -1423,31 +1461,41 @@ class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
         # Without that offset the bend's leg endpoints fall short of the
         # extended segment by ``profile_dim * tan(angle/2)`` and a visible
         # gap appears at each joint.
-        _bend_centerline_world = compute_bend_preview_polylines(
-            start_object,
-            end_object,
-            self.start_length,
-            self.end_length,
-            self.radius + profile_dim[lateral_axis],
-            arc_resolution=24,
-        )
-        if _bend_centerline_world["valid"]:
+        def get_bend_centerline_arc() -> Union[list[Vector], None]:
+            _bend_centerline_world = compute_bend_preview_polylines(
+                start_object,
+                end_object,
+                self.start_length,
+                self.end_length,
+                self.radius + profile_dim[lateral_axis],
+                arc_resolution=24,
+            )
+            if not _bend_centerline_world["valid"]:
+                return None
             # The bend fitting covers the straight start_length leg, the arc,
             # and the straight end_length leg — its centerline runs from the
             # segment's new endpoint through the arc to the other segment's
             # new endpoint. ``leg_a[1]`` and ``leg_b[1]`` are those endpoints.
-            _bend_centerline_arc = (
+            points = (
                 [_bend_centerline_world["leg_a"][1]]
                 + list(_bend_centerline_world["arc"])
                 + [_bend_centerline_world["leg_b"][1]]
             )
-        else:
-            _bend_centerline_arc = None
+            # With zero start / end lengths the legs collapse onto the arc ends, and a repeated
+            # point leaves the sweep without a direction for the end cross-section.
+            return [p for i, p in enumerate(points) if i == 0 or (p - points[i - 1]).length > 1e-6]
+
+        _bend_centerline_arc = get_bend_centerline_arc()
 
         DumbProfileJoiner().join_E(start_object, start_segment_extend_point, start_connection)
         DumbProfileJoiner().join_E(end_object, end_segment_extend_point, end_connection)
 
         context.view_layer.update()  # update matrices
+
+        if _bend_centerline_arc is None:
+            # Segments that met at (or overlapped past) the corner, e.g. mitred polyline segments,
+            # are only valid for the preview once they are cut back to the bend.
+            _bend_centerline_arc = get_bend_centerline_arc()
 
         builder = ShapeBuilder(ifc_file)
         rep, bend_data = builder.mep_bend_shape(
@@ -1479,50 +1527,10 @@ class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
         lateral_sign_type = lateral_sign
         z_sign_type = start_segment_sign
         non_lateral_axis_type = non_lateral_axis
-        if bend_type:
-            bend_obj = tool.Ifc.get_object(bend_type)
-            bbim_data = tool.Model.get_modeling_bbim_pset_data(bend_obj, "BBIM_Fitting")["data_dict"]
-            lateral_axis_type, lateral_sign_type = bbim_data["lateral_axis"], bbim_data["lateral_sign"]
-            non_lateral_axis_type = 0 if lateral_axis_type == 1 else 1
-            z_sign_type = bbim_data.get("z_axis_sign", None)
-            # TODO: drop flip_z_axis a bit later
-            if z_sign_type is None:
-                z_sign_type = -1 if bbim_data["flip_z_axis"] else 1
 
-            # TODO: handle the case without creating a representation in the first place?
-            ifcopenshell.api.geometry.remove_representation(ifc_file, representation=rep)
-        else:  # create new fitting type if nothing is compatible
-            mesh = bpy.data.meshes.new("Bend")
-            obj = bpy.data.objects.new("Bend", mesh)
-            bend_type = bonsai.core.root.assign_class(
-                tool.Ifc,
-                tool.Collector,
-                tool.Root,
-                obj=obj,
-                ifc_class=MEPGenerator().get_mep_element_class_name(start_element, "FittingType"),
-                predefined_type="BEND",
-                should_add_representation=False,
-            )
-            body = ifcopenshell.util.representation.get_context(ifc_file, "Model", "Body", "MODEL_VIEW")
-            # Will implicitly remove `mesh`.
-            tool.Model.replace_object_ifc_representation(body, obj, rep)
-            pset = ifcopenshell.api.pset.add_pset(tool.Ifc.get(), product=bend_type, name="BBIM_Fitting")
-            ifcopenshell.api.pset.edit_pset(
-                tool.Ifc.get(),
-                pset=pset,
-                properties={"Data": tool.Ifc.get().createIfcText(json.dumps(bend_data, default=list))},
-            )
-            tool.System.add_ports(obj, end_port_pos=end_port_offset)
-
-        # NOTE: at this point we loose current blender objects selection
-        # create transition element
-        bpy.ops.bim.add_occurrence(relating_type_id=bend_type.id())
-        fitting_obj = bpy.context.active_object
-
-        # adjust fitting object rotation and location
-        # required since we'll base our `fitting_obj_dir` on this
-        fitting_obj.matrix_world = start_object.matrix_world
-        context.view_layer.update()
+        def get_initial_basis() -> tuple[Vector, Vector]:
+            start_rotation = start_object.matrix_world.to_3x3()
+            return (start_rotation @ Vector((1.0, 0.0, 0.0))), (start_rotation @ Vector((0.0, 1.0, 0.0)))
 
         # depending on bend direction we may need to rotate it to match
         # we just calculate the matrix basises - it's simpler than describing all possible conditions
@@ -1553,6 +1561,64 @@ class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
             matrix.translation = start_segment_extend_point if start_port_match else end_segment_extend_point
             return matrix
 
+        if bend_type:
+            bend_obj = tool.Ifc.get_object(bend_type)
+            bbim_data = tool.Model.get_modeling_bbim_pset_data(bend_obj, "BBIM_Fitting")["data_dict"]
+            lateral_axis_type, lateral_sign_type = bbim_data["lateral_axis"], bbim_data["lateral_sign"]
+            non_lateral_axis_type = 0 if lateral_axis_type == 1 else 1
+            z_sign_type = bbim_data.get("z_axis_sign", None)
+            # TODO: drop flip_z_axis a bit later
+            if z_sign_type is None:
+                z_sign_type = -1 if bbim_data["flip_z_axis"] else 1
+
+            # TODO: handle the case without creating a representation in the first place?
+            ifcopenshell.api.geometry.remove_representation(ifc_file, representation=rep)
+        else:  # create new fitting type if nothing is compatible
+            mesh = bpy.data.meshes.new("Bend")
+            obj = bpy.data.objects.new("Bend", mesh)
+            bend_type = bonsai.core.root.assign_class(
+                tool.Ifc,
+                tool.Collector,
+                tool.Root,
+                obj=obj,
+                ifc_class=MEPGenerator().get_mep_element_class_name(start_element, "FittingType"),
+                predefined_type="BEND",
+                should_add_representation=False,
+            )
+            body = ifcopenshell.util.representation.get_context(ifc_file, "Model", "Body", "MODEL_VIEW")
+            # Will implicitly remove `mesh`.
+            tool.Model.replace_object_ifc_representation(body, obj, rep)
+            # Reimporting the representation of a type replaces its Blender object.
+            obj = tool.Ifc.get_object(bend_type)
+            pset = ifcopenshell.api.pset.add_pset(tool.Ifc.get(), product=bend_type, name="BBIM_Fitting")
+            ifcopenshell.api.pset.edit_pset(
+                tool.Ifc.get(),
+                pset=pset,
+                properties={"Data": tool.Ifc.get().createIfcText(json.dumps(bend_data, default=list))},
+            )
+            tool.System.add_ports(obj, end_port_pos=end_port_offset)
+            if _bend_centerline_arc is not None:
+                # The swept disk is imported as a curve, which can't be copied to the mesh
+                # occurrence by add_occurrence below, so tessellate the type before using it.
+                self._tessellate_bend_fitting(
+                    SimpleNamespace(matrix_world=get_fitting_matrix()),
+                    bend_type,
+                    _bend_centerline_arc,
+                    profile,
+                    si_conversion,
+                    get_initial_basis(),
+                )
+
+        # NOTE: at this point we loose current blender objects selection
+        # create transition element
+        bpy.ops.bim.add_occurrence(relating_type_id=bend_type.id())
+        fitting_obj = bpy.context.active_object
+
+        # adjust fitting object rotation and location
+        # required since we'll base our `fitting_obj_dir` on this
+        fitting_obj.matrix_world = start_object.matrix_world
+        context.view_layer.update()
+
         fitting_obj.matrix_world = get_fitting_matrix()
         tool.Model.sync_object_ifc_position(fitting_obj)
 
@@ -1580,13 +1646,8 @@ class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
             # asymmetric IfcRectangleProfileDef ducts land with XDim / YDim
             # on the same axes the segment's profile actually uses
             # (parallel transport then preserves that alignment around the arc).
-            start_rotation = start_object.matrix_world.to_3x3()
-            initial_basis = (
-                (start_rotation @ Vector((1.0, 0.0, 0.0))),
-                (start_rotation @ Vector((0.0, 1.0, 0.0))),
-            )
             self._tessellate_bend_fitting(
-                fitting_obj, bend_type, _bend_centerline_arc, profile, si_conversion, initial_basis
+                fitting_obj, bend_type, _bend_centerline_arc, profile, si_conversion, get_initial_basis()
             )
 
         self.report({"INFO"}, f"Success!.. kind of. The angle was {round(bend_data['angle'])}")
@@ -1667,7 +1728,21 @@ class MEPAddBend(bpy.types.Operator, tool.Ifc.Operator):
         body = ifcopenshell.util.representation.get_context(ifc_file, "Model", "Body", "MODEL_VIEW")
         try:
             new_rep = tool.Geometry.export_mesh_to_tessellation(source_obj, body)
-            tool.Model.replace_object_ifc_representation(body, type_obj, new_rep)
+            if isinstance(type_obj.data, bpy.types.Mesh):
+                tool.Model.replace_object_ifc_representation(body, type_obj, new_rep)
+            else:
+                # The swept disk is imported as a curve object, which
+                # replace_object_ifc_representation doesn't accept.
+                old_rep = ifcopenshell.util.representation.get_representation(
+                    bend_type, body.ContextType, body.ContextIdentifier, body.TargetView
+                )
+                old_rep = tool.Geometry.resolve_mapped_representation(old_rep)
+                for inverse in ifc_file.get_inverse(old_rep):
+                    ifcopenshell.util.element.replace_attribute(inverse, old_rep, new_rep)
+                ifcopenshell.api.geometry.remove_representation(ifc_file, representation=old_rep)
+                bonsai.core.geometry.switch_representation(
+                    tool.Ifc, tool.Geometry, obj=type_obj, representation=new_rep
+                )
         finally:
             bpy.data.objects.remove(source_obj)
             if source_mesh.users == 0:

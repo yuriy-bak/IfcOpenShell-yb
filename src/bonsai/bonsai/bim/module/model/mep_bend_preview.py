@@ -385,8 +385,11 @@ class GizmoBendPreview(bpy.types.GizmoGroup):
             if axes:
                 intersection_point = axes[0][1]
                 billboard_rot = gizmo.get_billboard_rotation(context)
-                anchor = intersection_point + Vector((0, 0, self.ICON_Z_OFFSET))
-                self.cancel_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, scale=self.ICON_SCALE)
+                k = gizmo.icon_view_scale(context, intersection_point)
+                anchor = intersection_point + Vector((0, 0, self.ICON_Z_OFFSET * k))
+                self.cancel_icon.matrix_basis = gizmo.billboarded_at(
+                    anchor, billboard_rot, scale=self.ICON_SCALE * k
+                )
             return
 
         for gz in (self.start_dim, self.end_dim, self.radius_dim, self.validate_icon, self.cancel_icon):
@@ -438,7 +441,10 @@ class GizmoBendPreview(bpy.types.GizmoGroup):
 
         billboard_rot = gizmo.get_billboard_rotation(context)
         anchor_base = arc[len(arc) // 2] if arc else (leg_a_end + leg_b_end) * 0.5
-        anchor = anchor_base + Vector((0, 0, self.ICON_Z_OFFSET))
-        offset_x = billboard_rot @ Vector((self.ICON_SPACING_X, 0.0, 0.0))
-        self.validate_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, scale=self.ICON_SCALE)
-        self.cancel_icon.matrix_basis = gizmo.billboarded_at(anchor + offset_x, billboard_rot, scale=self.ICON_SCALE)
+        k = gizmo.icon_view_scale(context, anchor_base)
+        anchor = anchor_base + Vector((0, 0, self.ICON_Z_OFFSET * k))
+        offset_x = billboard_rot @ Vector((self.ICON_SPACING_X * k, 0.0, 0.0))
+        self.validate_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, scale=self.ICON_SCALE * k)
+        self.cancel_icon.matrix_basis = gizmo.billboarded_at(
+            anchor + offset_x, billboard_rot, scale=self.ICON_SCALE * k
+        )

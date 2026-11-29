@@ -2449,9 +2449,13 @@ class _MEPSegmentEditionMixin:
         # arrow visually runs along the pipe / duct rather than horizontally.
         segment_axis_world = (mw.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
 
+        k = gizmo.icon_view_scale(context, projected_world)
+
         gz = self.extend_gizmo
         gz.hide = self.is_gizmo_hidden_by_modal(gz)
-        gz.matrix_basis = gizmo.billboarded_along_axis(projected_world, billboard_rot, segment_axis_world)
+        gz.matrix_basis = gizmo.billboarded_along_axis(
+            projected_world, billboard_rot, segment_axis_world, gizmo.DEFAULT_BILLBOARD_SCALE * k
+        )
         # Flip so the arrow points away from the current segment end (the
         # direction the extend would grow). Comparing cursor projection
         # against current_length picks the right end regardless of viewport
@@ -2483,7 +2487,9 @@ class _MEPSegmentEditionMixin:
                     else:
                         perp_axis.normalize()
                     split_gz.matrix_basis = gizmo.billboarded_at(
-                        projected_world + perp_axis * self.CURSOR_STACK_OFFSET, billboard_rot
+                        projected_world + perp_axis * (self.CURSOR_STACK_OFFSET * k),
+                        billboard_rot,
+                        gizmo.DEFAULT_BILLBOARD_SCALE * k,
                     )
 
 
@@ -2771,7 +2777,9 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
             return
         billboard_rot = gizmo.get_billboard_rotation(context)
         z_top = max((c[2] for c in obj.bound_box), default=0.0)
-        z_anchor = z_top + self.ICON_ROW_Z_OFFSET
+        # Screen-size mode: row lift, spacing and icon size follow the view.
+        row_k = gizmo.icon_view_scale(context, obj.matrix_world @ Vector((0.0, 0.0, z_top)))
+        z_anchor = z_top + self.ICON_ROW_Z_OFFSET * row_k
 
         # Restore last frame's IFC-derived state when the cache key is still
         # valid (same active + same selection signature + same IFC generation).
@@ -2833,7 +2841,9 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
                     segment_endpoints = tool.Model.get_flow_segment_axis(obj)
                 start_world, end_world = segment_endpoints
                 anchor = start_world if endpoint_kind == "START" else end_world
-                gz.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, scale=scale)
+                gz.matrix_basis = gizmo.billboarded_at(
+                    anchor, billboard_rot, scale=scale * gizmo.icon_view_scale(context, anchor)
+                )
             elif config.name in self.BEND_ANCHOR_CONFIGS:
                 if pair_fitting is None:
                     selected = tool.Blender.get_selected_objects()
@@ -2865,11 +2875,13 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
                 if bend_anchor is None:
                     gz.hide = True
                     continue
-                gz.matrix_basis = gizmo.billboarded_at(bend_anchor, billboard_rot, scale=scale)
+                gz.matrix_basis = gizmo.billboarded_at(
+                    bend_anchor, billboard_rot, scale=scale * gizmo.icon_view_scale(context, bend_anchor)
+                )
             else:
-                local_pos = Vector((row_index * self.ICON_SPACING_X, 0.0, z_anchor))
+                local_pos = Vector((row_index * self.ICON_SPACING_X * row_k, 0.0, z_anchor))
                 world_pos = obj.matrix_world @ local_pos
-                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot, scale=scale)
+                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot, scale=scale * row_k)
                 row_index += 1
 
         self._mep_state_cache_key = cache_key

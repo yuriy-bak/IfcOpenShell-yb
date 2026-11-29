@@ -807,6 +807,15 @@ class GizmoStairEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
 
         icon_z = props.height + self.ICON_Z_OFFSET
         y_pos = self.get_icon_y_for_view(props, viewing_from_negative_y)
+        self.begin_icon_row(None, mw, V_(0, y_pos, props.height))
+        try:
+            self._place_editing_icons(mw, props, y_pos, icon_z, billboard_rot)
+        finally:
+            self.end_icon_row()
+
+    def _place_editing_icons(
+        self, mw: Matrix, props: "BIMStairProperties", y_pos: float, icon_z: float, billboard_rot: Matrix
+    ) -> None:
         slot_x = self._slot_x_positions()
 
         self.set_icon_gizmo_position("validate_gizmo", mw, 0, y_pos, icon_z, billboard_rot)

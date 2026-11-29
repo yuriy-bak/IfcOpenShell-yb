@@ -1288,10 +1288,19 @@ class GizmoArrayEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
         Active edit: show the count label; hide the per-layer icons. The
         +/-, method, and delete icons are positioned by the base class
         via the slot layout — no manual positioning needed here."""
-        icon_z = self.get_element_height(props) + self.ICON_Z_OFFSET
+        element_top = self.get_element_height(props)
+        icon_z = element_top + self.ICON_Z_OFFSET
         icon_y = self.get_icon_y_offset(context, mw)
         billboard_rot = self._frame_billboard_rot
+        self.begin_icon_row(context, mw, Vector((self.ICON_VALIDATE_X, icon_y, element_top)))
+        try:
+            self._place_array_icons(context, mw, props, icon_y, icon_z, billboard_rot)
+        finally:
+            self.end_icon_row()
 
+    def _place_array_icons(
+        self, context: bpy.types.Context, mw: Matrix, props, icon_y: float, icon_z: float, billboard_rot: Matrix
+    ) -> None:
         if not props.is_editing:
             self.count_label_gizmo.hide = True
             layers = self._read_array_layers(context)
@@ -1310,14 +1319,9 @@ class GizmoArrayEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
                 gz.hide = False
                 # Per-layer count rendered as ``xN`` above the gizmo glyph.
                 gz.set_count(int(layers[i].get("count", 0)))
-                world_pos = mw @ Vector(
-                    (
-                        start_x + i * self.LAYER_GIZMO_SPACING,
-                        icon_y,
-                        icon_z,
-                    )
+                gz.matrix_basis = self.icon_matrix(
+                    mw, start_x + i * self.LAYER_GIZMO_SPACING, icon_y, icon_z, billboard_rot, 0.5
                 )
-                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot, scale=0.5)
             return
 
         # Active edit: hide the layer icons, show the count label. The
@@ -1331,15 +1335,13 @@ class GizmoArrayEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
         else:
             self.count_label_gizmo.hide = False
             self.count_label_gizmo.set_count(int(props.count))
-            world_pos = mw @ Vector(
-                (
-                    self.ICON_VALIDATE_X + self._slot_x_positions()["count_label"],
-                    icon_y,
-                    icon_z,
-                )
-            )
-            self.count_label_gizmo.matrix_basis = gizmo.billboarded_at(
-                world_pos, billboard_rot, scale=self.ICON_HELPER_SCALE
+            self.count_label_gizmo.matrix_basis = self.icon_matrix(
+                mw,
+                self.ICON_VALIDATE_X + self._slot_x_positions()["count_label"],
+                icon_y,
+                icon_z,
+                billboard_rot,
+                self.ICON_HELPER_SCALE,
             )
 
     @staticmethod
@@ -1450,13 +1452,14 @@ class GizmoArrayChild(bpy.types.GizmoGroup, gizmo.BillboardingGizmoGroupMixin):
         bbox_top = max(corner[2] for corner in obj.bound_box)
         billboard_rot = gizmo.get_billboard_rotation(context)
         mw = obj.matrix_world
+        k = gizmo.icon_view_scale(context, mw @ Vector((self.ICON_PARENT_X, 0, bbox_top)))
         for name, x in (
             ("parent_gizmo", self.ICON_PARENT_X),
             ("all_gizmo", self.ICON_ALL_X),
         ):
             gz = getattr(self, name)
-            world_pos = mw @ Vector((x, 0, bbox_top + self.ICON_Z_OFFSET))
-            gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot, self.ICON_SCALE)
+            local = Vector((self.ICON_PARENT_X + (x - self.ICON_PARENT_X) * k, 0, bbox_top + self.ICON_Z_OFFSET * k))
+            gz.matrix_basis = gizmo.billboarded_at(mw @ local, billboard_rot, self.ICON_SCALE * k)
 
 
 _ARRAY_LAYER_BBOX_MAX_CHILDREN = 200

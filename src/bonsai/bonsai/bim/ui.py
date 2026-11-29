@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Literal, Optional
 
 import bpy
 import platformdirs
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 from bpy.types import Panel
 from ifcopenshell.util.doc import (
     get_entity_doc,
@@ -282,8 +282,27 @@ class GizmoPreferences(bpy.types.PropertyGroup):
         description="Show interactive gizmos in the 3D viewport for parametric elements",
     )
 
+    icon_size_mode: EnumProperty(
+        name="Icon Size",
+        items=(
+            ("WORLD", "World", "Icon gizmos have a fixed size in meters and grow when zooming in"),
+            ("SCREEN", "Screen", "Icon gizmos keep a constant size on screen, scaled by Viewport > Gizmo Size"),
+        ),
+        default="WORLD",
+        description="How action icon gizmos (edit buttons, locks, validate/cancel) are sized in the viewport",
+    )
+    icon_screen_scale: FloatProperty(
+        name="Icon Screen Scale",
+        default=1.0,
+        min=0.1,
+        soft_max=3.0,
+        description="Extra size factor for icon gizmos in Screen mode, on top of Viewport > Gizmo Size",
+    )
+
     if TYPE_CHECKING:
         draw_gizmos_in_3d_viewport: bool
+        icon_size_mode: Literal["WORLD", "SCREEN"]
+        icon_screen_scale: float
 
 
 _gizmo_pref_entry = None
@@ -797,6 +816,10 @@ class BIM_ADDON_preferences(bpy.types.AddonPreferences):
 
         layout.prop(self.gizmos, "draw_gizmos_in_3d_viewport")
         if self.gizmos.draw_gizmos_in_3d_viewport:
+            row = layout.row()
+            row.prop(self.gizmos, "icon_size_mode", expand=True)
+            if self.gizmos.icon_size_mode == "SCREEN":
+                layout.prop(self.gizmos, "icon_screen_scale")
             bonsai.bim.helper.draw_expandable_panel(
                 layout,
                 context,

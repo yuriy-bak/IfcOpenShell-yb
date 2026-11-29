@@ -157,7 +157,11 @@ class GizmoHostAddOpening(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMixin
             world_pos = layer3_anchor(host_obj, other)
         if world_pos is None:
             return
-        self.add_opening_icon.matrix_basis = gizmo.billboarded_at(world_pos, gizmo.get_billboard_rotation(context))
+        self.add_opening_icon.matrix_basis = gizmo.billboarded_at(
+            world_pos,
+            gizmo.get_billboard_rotation(context),
+            gizmo.DEFAULT_BILLBOARD_SCALE * gizmo.icon_view_scale(context, world_pos),
+        )
 
 
 def wall_anchor(
@@ -242,6 +246,9 @@ class GizmoHostToggleOpenings(bpy.types.GizmoGroup, _WallGeomCachedBillboardingM
         host_obj = context.active_object
         if not host_obj:
             return
+        anchor = host_toggle_anchor(host_obj)
         self.toggle_openings_icon.matrix_basis = gizmo.billboarded_at(
-            host_toggle_anchor(host_obj), gizmo.get_billboard_rotation(context)
+            anchor,
+            gizmo.get_billboard_rotation(context),
+            gizmo.DEFAULT_BILLBOARD_SCALE * gizmo.icon_view_scale(context, anchor),
         )

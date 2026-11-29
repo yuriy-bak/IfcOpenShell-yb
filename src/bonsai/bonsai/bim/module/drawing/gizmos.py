@@ -1737,6 +1737,52 @@ def billboarded_at(world_pos: Vector, billboard_rot: Matrix, scale: float = DEFA
     return Matrix.Translation(world_pos) @ billboard_rot @ Matrix.Scale(scale, 4)
 
 
+ICON_SIZE_MODE_WORLD = "WORLD"
+ICON_SIZE_MODE_SCREEN = "SCREEN"
+
+
+def view_pixel_size(context: bpy.types.Context, world_pos: Vector) -> float | None:
+    """World length of one region pixel at ``world_pos`` depth, or ``None``
+    when there is no 3D view region (or the point is behind the camera)."""
+    region = context.region
+    rv3d = context.region_data
+    if region is None or rv3d is None or region.type != "WINDOW":
+        return None
+    co = Vector(world_pos)
+    p = location_3d_to_region_2d(region, rv3d, co)
+    if p is None:
+        return None
+    q = view3d_utils.region_2d_to_location_3d(region, rv3d, (p.x + 1.0, p.y), co)
+    size = (q - co).length
+    return size if size > 0.0 else None
+
+
+def icon_view_scale(context: bpy.types.Context | None, world_pos: Vector) -> float:
+    """Factor for icon gizmo sizes and layout offsets around ``world_pos``.
+
+    Icon gizmos are authored in world units (``ICON_SCALE``, spacings, stack
+    offsets) with ``use_draw_scale = False``. In the default "World" mode this
+    returns 1.0 and nothing changes. In "Screen" mode one authored unit maps to
+    ``Preferences > Viewport > Gizmo Size`` pixels (times the UI scale and the
+    Bonsai "Icon Screen Scale" factor), so icons keep a constant on-screen size
+    regardless of zoom. Multiply both the icon ``scale`` and any offsets from
+    the anchor by this factor so rows and stacks keep their proportions.
+    ``context`` may be ``None`` to use ``bpy.context`` (valid inside
+    ``draw_prepare`` / ``refresh``)."""
+    if context is None:
+        context = bpy.context
+    prefs = tool.Blender.get_addon_preferences()
+    gizmo_prefs = getattr(prefs, "gizmos", None)
+    if getattr(gizmo_prefs, "icon_size_mode", ICON_SIZE_MODE_WORLD) != ICON_SIZE_MODE_SCREEN:
+        return 1.0
+    pixel = view_pixel_size(context, world_pos)
+    if pixel is None:
+        return 1.0
+    blender_prefs = context.preferences
+    gizmo_px = blender_prefs.view.gizmo_size * getattr(blender_prefs.system, "ui_scale", 1.0)
+    return pixel * gizmo_px * gizmo_prefs.icon_screen_scale
+
+
 def billboarded_along_axis(
     world_pos: Vector,
     billboard_rot: Matrix,
@@ -5820,6 +5866,36 @@ class BaseParametricGizmoGroup:
         self._frame_prefs = tool.Blender.get_addon_preferences()
         self._frame_view_dir = self.get_local_view_direction(context, mw)
         self._frame_billboard_rot = get_billboard_rotation(context)
+        self._icon_row = None
+
+    # Active icon row for screen-size mode: (local origin, factor). While set,
+    # ``set_icon_gizmo_position`` / ``set_icon_gizmo_pair_position`` scale the
+    # local X/Z offsets from the origin and the icon scale by the factor, so
+    # the row keeps a constant on-screen size. Local Y (clearance beyond the
+    # geometry) is left in world units.
+    _icon_row: "tuple[Vector, float] | None" = None
+
+    def begin_icon_row(self, context: bpy.types.Context | None, mw: Matrix, origin: Vector) -> float:
+        """Start laying out an icon row around local ``origin`` (usually the
+        row's first icon X at the element top). Returns the screen factor."""
+        origin = Vector(origin)
+        k = icon_view_scale(context, mw @ origin)
+        self._icon_row = (origin, k) if k != 1.0 else None
+        return k
+
+    def end_icon_row(self) -> None:
+        self._icon_row = None
+
+    def icon_matrix(self, mw: Matrix, x: float, y: float, z: float, billboard_rot: Matrix, scale: float) -> Matrix:
+        """matrix_basis for an icon at local (x, y, z), honouring screen-size
+        mode: inside a row, offsets from the row origin scale too; outside a
+        row only the icon scale follows the view."""
+        if self._icon_row is not None:
+            origin, k = self._icon_row
+            local = Vector((origin.x + (x - origin.x) * k, y, origin.z + (z - origin.z) * k))
+            return billboarded_at(mw @ local, billboard_rot, scale * k)
+        world_pos = mw @ Vector((x, y, z))
+        return billboarded_at(world_pos, billboard_rot, scale * icon_view_scale(None, world_pos))
 
     def refresh(self, context: bpy.types.Context) -> None:
         """Template method for gizmo refresh.
@@ -5974,8 +6050,7 @@ class BaseParametricGizmoGroup:
         scale: float = DEFAULT_BILLBOARD_SCALE,
     ) -> None:
         if gz := self.get_gizmo_if_visible(gizmo_name):
-            world_pos = mw @ Vector((x, y, z))
-            gz.matrix_basis = billboarded_at(world_pos, billboard_rot, scale)
+            gz.matrix_basis = self.icon_matrix(mw, x, y, z, billboard_rot, scale)
 
     def set_icon_gizmo_pair_position(
         self,
@@ -5994,8 +6069,7 @@ class BaseParametricGizmoGroup:
         closed_gz = getattr(self, closed_name, None)
         if not open_gz or not closed_gz:
             return
-        world_pos = mw @ Vector((x, y, z))
-        matrix = billboarded_at(world_pos, billboard_rot, scale)
+        matrix = self.icon_matrix(mw, x, y, z, billboard_rot, scale)
         open_gz.matrix_basis = matrix
         closed_gz.matrix_basis = matrix
 
@@ -6369,9 +6443,17 @@ class BaseParametricGizmoGroup:
 
     def update_editing_gizmos(self, context: bpy.types.Context, mw: Matrix, props) -> None:
         """Update editing icon gizmo positions to billboard toward camera."""
-        icon_z = self.get_element_height(props) + self.ICON_Z_OFFSET
+        element_top = self.get_element_height(props)
+        icon_z = element_top + self.ICON_Z_OFFSET
         icon_y = self.get_icon_y_offset(context, mw)
         billboard_rot = self._frame_billboard_rot
+        self.begin_icon_row(context, mw, Vector((self.ICON_VALIDATE_X, icon_y, element_top)))
+        try:
+            self._update_editing_icon_row(mw, props, icon_y, icon_z, billboard_rot)
+        finally:
+            self.end_icon_row()
+
+    def _update_editing_icon_row(self, mw: Matrix, props, icon_y: float, icon_z: float, billboard_rot: Matrix) -> None:
         # set_icon_gizmo_position no-ops on hidden gizmos (via get_gizmo_if_visible),
         # so the hide flag must be set first; that gates whether the matrix is written.
         if props.is_editing:
@@ -6415,8 +6497,7 @@ class BaseParametricGizmoGroup:
                     # at the same anchor so a state flip never reveals a stale
                     # pose. The subclass's per-frame hook picks which member
                     # is visible — this loop doesn't toggle hide flags.
-                    world_pos = mw @ Vector((slot_x, icon_y, icon_z))
-                    matrix = billboarded_at(world_pos, billboard_rot, scale=slot.scale)
+                    matrix = self.icon_matrix(mw, slot_x, icon_y, icon_z, billboard_rot, slot.scale)
                     for attr in attrs:
                         gz = getattr(self, attr, None)
                         if gz is not None:
@@ -7169,6 +7250,11 @@ class BaseIconActionGroup(BillboardingGizmoGroupMixin):
         if anchor is None:
             return
         billboard_rot = get_billboard_rotation(context)
+        # Screen-size mode: scale the row (lift, spacing, icon size) about
+        # the object top so it keeps a constant on-screen size.
+        k = icon_view_scale(context, anchor)
+        if k != 1.0:
+            anchor = anchor + Vector((0.0, 0.0, self.ICON_ROW_Z_OFFSET * (k - 1.0)))
         # World-X spacing keeps a billboarded icon row coherent regardless
         # of anchor object rotation.
         for i, config in enumerate(self.action_configs):
@@ -7179,5 +7265,5 @@ class BaseIconActionGroup(BillboardingGizmoGroupMixin):
                 gizmo.hide = True
                 continue
             gizmo.hide = False
-            pos = anchor + Vector((i * self.ICON_SPACING_X, 0.0, 0.0))
-            gizmo.matrix_basis = billboarded_at(pos, billboard_rot, scale=self.ICON_SCALE)
+            pos = anchor + Vector((i * self.ICON_SPACING_X * k, 0.0, 0.0))
+            gizmo.matrix_basis = billboarded_at(pos, billboard_rot, scale=self.ICON_SCALE * k)

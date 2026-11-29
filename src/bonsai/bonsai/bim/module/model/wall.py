@@ -2308,7 +2308,10 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
         """World-space offset for the ``stack_index``-th icon in a cursor
         row: ``clearance`` (top-down only) plus a screen-up step per slot.
         Single source of truth for the cursor-row stacking discipline."""
-        return clearance + screen_up * (stack_index * self.CURSOR_STACK_OFFSET)
+        return clearance + screen_up * (stack_index * self.CURSOR_STACK_OFFSET * self._cursor_k)
+
+    # Screen-size factor for the cursor row, refreshed every frame.
+    _cursor_k: float = 1.0
 
     def _update_cursor_gizmos(self, context: bpy.types.Context, mw: Matrix, props: "BIMWallProperties") -> None:
         """Position the cursor-anchored icons (extend-X / extend-Z / split) on the wall
@@ -2358,6 +2361,9 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
         in_range = wall_anchor_x < cursor_local.x < wall_anchor_x + wall_length
         billboard_rot = self._frame_billboard_rot
         top_down = tool.Blender.is_view_top_down(context)
+        k = self._cursor_k = gizmo.icon_view_scale(context, mw @ Vector((cursor_local.x, 0.0, 0.0)))
+        icon_scale = gizmo.DEFAULT_BILLBOARD_SCALE * k
+        stack_gap = self.CURSOR_STACK_OFFSET * k
         perp_params = _perpendicular_wall_params(cursor_local.x, cursor_local.y, wall_anchor_x, wall_length)
 
         # Candidates ordered by priority (lowest first). Each is (gizmo, local_z).
@@ -2377,14 +2383,14 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
         for gz, desired_z in candidates:
             final_z = desired_z
             for _, prev_z in resolved:
-                if abs(final_z - prev_z) < self.CURSOR_STACK_OFFSET:
-                    final_z = prev_z + self.CURSOR_STACK_OFFSET
+                if abs(final_z - prev_z) < stack_gap:
+                    final_z = prev_z + stack_gap
             resolved.append((gz, final_z))
 
         for gz in all_gizmos:
             gz.hide = True
         screen_up = tool.Blender.get_screen_up_world(context)
-        clearance = gizmo.top_down_clearance(context, billboard_rot)
+        clearance = gizmo.top_down_clearance(context, billboard_rot, gizmo.DEFAULT_TOP_DOWN_CLEARANCE * k)
         if top_down:
             # Swap world-Z stacking for screen-up stacking so each icon stays
             # individually clickable when the camera projects world Z to zero.
@@ -2394,7 +2400,7 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
             for index, (gz, _local_z) in enumerate(resolved):
                 gz.hide = self.is_gizmo_hidden_by_modal(gz)
                 world_pos = base_world + self._stack_offset(index, screen_up, clearance)
-                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot)
+                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot, icon_scale)
                 _apply_wall_extend_flips(gz, self, world_pos, mw, cursor_local, props, billboard_rot)
         else:
             # World-Z stacking carries each icon's semantic Z (extend-X at
@@ -2409,7 +2415,7 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
                 world_pos = mw @ Vector((cursor_local.x, 0.0, local_z)) + self._stack_offset(
                     index, screen_up, no_clearance
                 )
-                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot)
+                gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot, icon_scale)
                 _apply_wall_extend_flips(gz, self, world_pos, mw, cursor_local, props, billboard_rot)
 
         if perp_params is not None:
@@ -2426,7 +2432,9 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
             perp_world_dir = (mw.to_3x3().col[1] * side_sign).normalized()
             screen_dir = billboard_rot.transposed() @ perp_world_dir
             angle = math.atan2(screen_dir.y, screen_dir.x)
-            gz.matrix_basis = gizmo.billboarded_at(perp_world, billboard_rot) @ Matrix.Rotation(angle, 4, "Z")
+            gz.matrix_basis = gizmo.billboarded_at(perp_world, billboard_rot, icon_scale) @ Matrix.Rotation(
+                angle, 4, "Z"
+            )
 
     # Map ``props.desired_offset_baseline`` (storage form) to the slot variant
     # name. Centralised here so the variant strings stay aligned with the slot
@@ -3764,8 +3772,11 @@ class GizmoWallExtendVertically(bpy.types.GizmoGroup, _WallGeomCachedBillboardin
         world_pos = mw @ Vector((0.0, icon_y, 0.0))
         world_pos.z = active.matrix_world.translation.z
         billboard_rot = gizmo.get_billboard_rotation(context)
-        world_pos += gizmo.top_down_clearance(context, billboard_rot)
-        self.extend_vertical_icon.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot)
+        k = gizmo.icon_view_scale(context, world_pos)
+        world_pos += gizmo.top_down_clearance(context, billboard_rot) * k
+        self.extend_vertical_icon.matrix_basis = gizmo.billboarded_at(
+            world_pos, billboard_rot, gizmo.DEFAULT_BILLBOARD_SCALE * k
+        )
 
 
 class GizmoWallJoinIntersection(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMixin):
@@ -3887,8 +3898,9 @@ class GizmoWallJoinIntersection(bpy.types.GizmoGroup, _WallGeomCachedBillboardin
         )
         if joined:
             corner = _collinear_boundary_world(seg_a, seg_b)
-            anchor = Vector((corner.x, corner.y, anchor_z)) + clearance
-            self._stack_at(anchor, screen_up, billboard_rot, (self.unjoin_icon, self.fillet_icon))
+            base = Vector((corner.x, corner.y, anchor_z))
+            k = gizmo.icon_view_scale(context, base)
+            self._stack_at(base + clearance * k, screen_up, billboard_rot, (self.unjoin_icon, self.fillet_icon), k)
             self.merge_icon.hide = True
             self.join_icon.hide = True
             self.extend_to_wall_icon.hide = True
@@ -3903,8 +3915,11 @@ class GizmoWallJoinIntersection(bpy.types.GizmoGroup, _WallGeomCachedBillboardin
             lambda: _are_walls_collinear(seg_a, seg_b, self.PARALLEL_DOT_THRESHOLD, self.COLLINEAR_LINE_TOLERANCE),
         )
         if collinear:
-            boundary = _collinear_boundary_world(seg_a, seg_b) + clearance
-            self.merge_icon.matrix_basis = gizmo.billboarded_at(boundary, billboard_rot)
+            boundary = _collinear_boundary_world(seg_a, seg_b)
+            k = gizmo.icon_view_scale(context, boundary)
+            self.merge_icon.matrix_basis = gizmo.billboarded_at(
+                boundary + clearance * k, billboard_rot, gizmo.DEFAULT_BILLBOARD_SCALE * k
+            )
             self.merge_icon.hide = False
             self.unjoin_icon.hide = True
             self.join_icon.hide = True
@@ -3931,8 +3946,15 @@ class GizmoWallJoinIntersection(bpy.types.GizmoGroup, _WallGeomCachedBillboardin
             self._hide_all()
             return
         intersection = Vector(intersection_tuple)
-        anchor = Vector((intersection.x, intersection.y, anchor_z)) + clearance
-        self._stack_at(anchor, screen_up, billboard_rot, (self.extend_to_wall_icon, self.join_icon, self.fillet_icon))
+        base = Vector((intersection.x, intersection.y, anchor_z))
+        k = gizmo.icon_view_scale(context, base)
+        self._stack_at(
+            base + clearance * k,
+            screen_up,
+            billboard_rot,
+            (self.extend_to_wall_icon, self.join_icon, self.fillet_icon),
+            k,
+        )
         self.unjoin_icon.hide = True
         self.merge_icon.hide = True
 
@@ -3964,9 +3986,14 @@ class GizmoWallJoinIntersection(bpy.types.GizmoGroup, _WallGeomCachedBillboardin
         screen_up: Vector,
         billboard_rot: Matrix,
         icons: tuple[bpy.types.Gizmo, ...],
+        view_scale: float = 1.0,
     ) -> None:
         for k, icon in enumerate(icons):
-            icon.matrix_basis = gizmo.billboarded_at(anchor + screen_up * (self.ICON_STACK_OFFSET_Y * k), billboard_rot)
+            icon.matrix_basis = gizmo.billboarded_at(
+                anchor + screen_up * (self.ICON_STACK_OFFSET_Y * k * view_scale),
+                billboard_rot,
+                gizmo.DEFAULT_BILLBOARD_SCALE * view_scale,
+            )
             icon.hide = False
 
 
@@ -4134,8 +4161,16 @@ class GizmoWallUnjoinSingle(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMix
             seg_other = _wall_axis_world_segment_from_geom(other_obj, other_geom)
             location = tool.Wall.path_connection_location_world(seg_self, self_ct, seg_other, other_ct)
             is_locked = self_is_fillet or tool.Parametric.is_fillet_corner_wall(other_elem)
+            k = gizmo.icon_view_scale(context, location)
             self._bind_unjoin_icon(
-                slot_idx, location + clearance, billboard_rot, elem, other_elem, other_obj, is_locked=is_locked
+                slot_idx,
+                location + clearance * k,
+                billboard_rot,
+                elem,
+                other_elem,
+                other_obj,
+                is_locked=is_locked,
+                view_scale=k,
             )
             slot_idx += 1
 
@@ -4151,12 +4186,24 @@ class GizmoWallUnjoinSingle(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMix
             # Stack vertically so each slab gets a distinct clickable icon;
             # hover-highlight then shows the user which slab they're about to
             # disconnect from.
-            stacked = location + Vector((0.0, 0.0, stack_idx * self.SLAB_STACK_OFFSET_Z))
-            self._bind_unjoin_icon(slot_idx, stacked + clearance, billboard_rot, elem, slab_elem, slab_obj)
+            k = gizmo.icon_view_scale(context, location)
+            stacked = location + Vector((0.0, 0.0, stack_idx * self.SLAB_STACK_OFFSET_Z * k))
+            self._bind_unjoin_icon(
+                slot_idx, stacked + clearance * k, billboard_rot, elem, slab_elem, slab_obj, view_scale=k
+            )
             slot_idx += 1
 
     def _bind_unjoin_icon(
-        self, slot_idx, location, billboard_rot, active_elem, partner_elem, partner_obj, *, is_locked=False
+        self,
+        slot_idx,
+        location,
+        billboard_rot,
+        active_elem,
+        partner_elem,
+        partner_obj,
+        *,
+        is_locked=False,
+        view_scale=1.0,
     ):
         """Place + bind one pool icon to a (active, partner) GlobalId pair.
 
@@ -4172,7 +4219,7 @@ class GizmoWallUnjoinSingle(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMix
         instead of the active tone; the GUIDs still propagate so the bound
         operator can surface a friendly INFO report on click."""
         icon = self.unjoin_icons[slot_idx]
-        icon.matrix_basis = gizmo.billboarded_at(location, billboard_rot, scale=self.ICON_SCALE)
+        icon.matrix_basis = gizmo.billboarded_at(location, billboard_rot, scale=self.ICON_SCALE * view_scale)
         icon.hide = False
         icon.color = self.LOCKED_COLOR if is_locked else self._default_unjoin_color
         self.unjoin_op_props[slot_idx].element_a_guid = active_elem.GlobalId
@@ -4250,7 +4297,10 @@ class GizmoSlabUnjoinWalls(bpy.types.GizmoGroup, gizmo.BillboardingGizmoGroupMix
             if location is None:
                 continue
             icon = self.unjoin_icons[slot_idx]
-            icon.matrix_basis = gizmo.billboarded_at(location + clearance, billboard_rot, scale=self.ICON_SCALE)
+            k = gizmo.icon_view_scale(context, location)
+            icon.matrix_basis = gizmo.billboarded_at(
+                location + clearance * k, billboard_rot, scale=self.ICON_SCALE * k
+            )
             icon.hide = False
             self.unjoin_op_props[slot_idx].element_a_guid = slab_elem.GlobalId
             self.unjoin_op_props[slot_idx].element_b_guid = wall_elem.GlobalId
@@ -4344,8 +4394,9 @@ class GizmoPairDisconnect(bpy.types.GizmoGroup, gizmo.BillboardingGizmoGroupMixi
             return
         billboard_rot = gizmo.get_billboard_rotation(context)
         clearance = gizmo.top_down_clearance(context, billboard_rot)
+        k = gizmo.icon_view_scale(context, location)
         self.disconnect_icon.matrix_basis = gizmo.billboarded_at(
-            location + clearance, billboard_rot, scale=self.ICON_SCALE
+            location + clearance * k, billboard_rot, scale=self.ICON_SCALE * k
         )
         self.disconnect_icon.hide = False
         self.disconnect_op.element_a_guid = active_elem.GlobalId
@@ -4546,8 +4597,9 @@ class GizmoWallFilletPreview(bpy.types.GizmoGroup, gizmo.BillboardingGizmoGroupM
                 # doesn't sit on top of any underlying preview lines in
                 # top-down view.
                 screen_up = gizmo.get_screen_up(billboard_rot)
+                k = gizmo.icon_view_scale(context, anchor)
                 self.cancel_icon.matrix_basis = gizmo.billboarded_at(
-                    anchor + screen_up * self.ICON_Z_OFFSET, billboard_rot, scale=self.ICON_SCALE
+                    anchor + screen_up * (self.ICON_Z_OFFSET * k), billboard_rot, scale=self.ICON_SCALE * k
                 )
                 self.cancel_icon.hide = False
             else:
@@ -4611,10 +4663,13 @@ class GizmoWallFilletPreview(bpy.types.GizmoGroup, gizmo.BillboardingGizmoGroupM
         # would collapse to zero on-screen in top-down view and plant the
         # icons on top of the radius arrowhead.
         screen_up = gizmo.get_screen_up(billboard_rot)
-        anchor = apex + screen_up * self.ICON_Z_OFFSET
-        offset_x = billboard_rot @ Vector((self.ICON_SPACING_X, 0.0, 0.0))
-        self.validate_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, scale=self.ICON_SCALE)
-        self.cancel_icon.matrix_basis = gizmo.billboarded_at(anchor + offset_x, billboard_rot, scale=self.ICON_SCALE)
+        k = gizmo.icon_view_scale(context, apex)
+        anchor = apex + screen_up * (self.ICON_Z_OFFSET * k)
+        offset_x = billboard_rot @ Vector((self.ICON_SPACING_X * k, 0.0, 0.0))
+        self.validate_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, scale=self.ICON_SCALE * k)
+        self.cancel_icon.matrix_basis = gizmo.billboarded_at(
+            anchor + offset_x, billboard_rot, scale=self.ICON_SCALE * k
+        )
 
 
 class GizmoWallFilletReedit(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMixin):
@@ -4672,8 +4727,10 @@ class GizmoWallFilletReedit(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMix
         billboard_rot = gizmo.get_billboard_rotation(context)
         origin = corner_obj.matrix_world.translation
         top_z = origin.z + (geom.get("height") or 3.0) + self.ICON_TOP_LIFT
-        anchor = Vector((origin.x, origin.y, top_z)) + gizmo.top_down_clearance(context, billboard_rot)
-        self.edit_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot)
+        base = Vector((origin.x, origin.y, top_z))
+        k = gizmo.icon_view_scale(context, base)
+        anchor = base + gizmo.top_down_clearance(context, billboard_rot) * k
+        self.edit_icon.matrix_basis = gizmo.billboarded_at(anchor, billboard_rot, gizmo.DEFAULT_BILLBOARD_SCALE * k)
         self.edit_icon.hide = False
 
 
@@ -4734,9 +4791,13 @@ class GizmoWallFilletToggleOpenings(bpy.types.GizmoGroup, _WallGeomCachedBillboa
         billboard_rot = gizmo.get_billboard_rotation(context)
         origin = corner_obj.matrix_world.translation
         top_z = origin.z + (geom.get("height") or 3.0) + self.ICON_TOP_LIFT
-        anchor = Vector((origin.x, origin.y, top_z)) + gizmo.top_down_clearance(context, billboard_rot)
-        offset_x = billboard_rot @ Vector((self.ICON_OFFSET_X, 0.0, 0.0))
-        self.toggle_openings_icon.matrix_basis = gizmo.billboarded_at(anchor + offset_x, billboard_rot)
+        base = Vector((origin.x, origin.y, top_z))
+        k = gizmo.icon_view_scale(context, base)
+        anchor = base + gizmo.top_down_clearance(context, billboard_rot) * k
+        offset_x = billboard_rot @ Vector((self.ICON_OFFSET_X * k, 0.0, 0.0))
+        self.toggle_openings_icon.matrix_basis = gizmo.billboarded_at(
+            anchor + offset_x, billboard_rot, gizmo.DEFAULT_BILLBOARD_SCALE * k
+        )
         self.toggle_openings_icon.hide = False
 
 

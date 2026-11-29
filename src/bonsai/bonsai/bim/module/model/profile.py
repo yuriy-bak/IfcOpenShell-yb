@@ -18,7 +18,7 @@
 
 import copy
 from math import atan2, degrees, pi, radians
-from typing import TYPE_CHECKING, Any, Literal, Optional, Union
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Optional, Union
 
 import bpy
 import ifcopenshell
@@ -46,6 +46,7 @@ from bonsai.bim.module.model.decorator import (
 from bonsai.bim.module.model.polyline import PolylineOperator
 
 ProfileFrom2PointsReturn = Union[dict[str, Any], None]
+COLLINEAR_TOLERANCE = 0.99999  # Cosine of about 0.26 degrees.
 
 
 class DumbProfileGenerator:
@@ -54,9 +55,15 @@ class DumbProfileGenerator:
         self.unit_scale = ifcopenshell.util.unit.calculate_unit_scale(tool.Ifc.get())
 
     def generate(
-        self, insertion_type: Literal["CURSOR", "POLYLINE"] = "CURSOR"
+        self,
+        insertion_type: Literal["CURSOR", "POLYLINE"] = "CURSOR",
+        polyline_points: Optional[list[Vector]] = None,
     ) -> Union[tuple[list[ProfileFrom2PointsReturn], bool], bpy.types.Object, None]:
+        """:param polyline_points: World coordinates for the ``POLYLINE`` insertion type.
+        If not provided, the points drawn with the polyline tool are used.
+        """
         self.insertion_type = insertion_type
+        self.polyline_points = polyline_points
         self.file = tool.Ifc.get()
         self.unit_scale = ifcopenshell.util.unit.calculate_unit_scale(tool.Ifc.get())
         material = ifcopenshell.util.element.get_material(self.relating_type)
@@ -85,20 +92,20 @@ class DumbProfileGenerator:
             return self.derive_from_cursor()
 
     def derive_from_polyline(self) -> tuple[list[ProfileFrom2PointsReturn], bool]:
-        polyline_props = tool.Model.get_polyline_props()
-        polyline_data = polyline_props.insertion_polyline
-        polyline_points = polyline_data[0].polyline_points if polyline_data else []
+        if self.polyline_points is not None:
+            polyline_points = [Vector(p) for p in self.polyline_points]
+        else:
+            polyline_props = tool.Model.get_polyline_props()
+            polyline_data = polyline_props.insertion_polyline
+            points = polyline_data[0].polyline_points if polyline_data else []
+            polyline_points = [Vector((p.x, p.y, p.z)) for p in points]
         is_polyline_closed = False
         if len(polyline_points) > 3:
-            first_vec = Vector((polyline_points[0].x, polyline_points[0].y, polyline_points[0].z))
-            last_vec = Vector((polyline_points[-1].x, polyline_points[-1].y, polyline_points[-1].z))
-            if first_vec == last_vec:
+            if polyline_points[0] == polyline_points[-1]:
                 is_polyline_closed = True
 
         profiles: list[ProfileFrom2PointsReturn] = []
-        for i in range(len(polyline_points) - 1):
-            vec1 = Vector((polyline_points[i].x, polyline_points[i].y, polyline_points[i].z))
-            vec2 = Vector((polyline_points[i + 1].x, polyline_points[i + 1].y, polyline_points[i + 1].z))
+        for vec1, vec2 in zip(polyline_points[:-1], polyline_points[1:]):
             coords = (vec1, vec2)
             if profile := self.create_profile_from_2_points(coords):
                 profiles.append(profile)
@@ -198,6 +205,120 @@ class DumbProfileGenerator:
         self.location = coords[0]
         data["obj"] = self.create_profile()
         return data
+
+
+def join_polyline_profiles(profiles: list[ProfileFrom2PointsReturn], is_polyline_closed: bool) -> None:
+    """Join consecutive profiles created along a polyline and connect MEP segment ports."""
+    if not profiles:
+        return
+    if is_polyline_closed:
+        for profile1, profile2 in zip(profiles, profiles[1:] + [profiles[0]]):
+            DumbProfileJoiner().join_V(profile2["obj"], profile1["obj"])
+    else:
+        if len(profiles) == 1:
+            profile1 = profiles[0]
+            element1 = tool.Ifc.get_entity(profile1["obj"])
+            if element1.is_a("IfcFlowSegment") or element1.is_a("IfcFlowFitting"):
+                # lazy import to avoid circular import errors
+                from bonsai.bim.module.model.mep import MEPGenerator
+
+                MEPGenerator().setup_ports(profile1["obj"])
+        else:
+            connect_IfcFlowSegments = tool.Ifc.get_entity(profiles[0]["obj"]).is_a("IfcFlowSegment")
+            for profile1, profile2 in zip(profiles[:-1], profiles[1:]):
+                DumbProfileJoiner().join_V(profile2["obj"], profile1["obj"])
+                if connect_IfcFlowSegments:
+                    bpy.ops.bim.mep_connect_elements(
+                        obj1_guid=tool.Ifc.get_entity(profile1["obj"]).GlobalId,
+                        obj2_guid=tool.Ifc.get_entity(profile2["obj"]).GlobalId,
+                    )
+
+
+def is_edge_path_object(obj: Optional[bpy.types.Object]) -> bool:
+    """Whether the object is a non-IFC mesh whose edges can be used as a path for profiles."""
+    return bool(obj and obj.type == "MESH" and obj.select_get() and not tool.Ifc.get_entity(obj) and obj.data.edges)
+
+
+class EdgeChain(NamedTuple):
+    points: list[Vector]
+    """World coordinates. A closed chain repeats its first point."""
+    junction_ends: tuple[bool, bool]
+    """Whether the start / end point lies inside another chain that runs through it (a branch)."""
+
+
+def get_mesh_edge_chains(obj: bpy.types.Object, selected_only: bool = False) -> list[EdgeChain]:
+    """Split the mesh edges into chains.
+
+    At a vertex with more than two edges, a chain goes straight through if one of the other edges
+    continues it in the same direction, and the remaining edges start branch chains. Otherwise
+    the chains end there. An open chain starts from its end with the lower vertex index, which
+    follows the drawing order of an extruded path. Points on a straight line are merged.
+    """
+    mesh = obj.data
+    matrix_world = obj.matrix_world
+    coords = [matrix_world @ v.co for v in mesh.vertices]
+    edges = [tuple(e.vertices) for e in mesh.edges if not selected_only or e.select]
+    vertex_edges: dict[int, list[int]] = {}
+    for i, (v1, v2) in enumerate(edges):
+        vertex_edges.setdefault(v1, []).append(i)
+        vertex_edges.setdefault(v2, []).append(i)
+
+    used_edges: set[int] = set()
+
+    def get_other_vertex(edge: int, vertex: int) -> int:
+        v1, v2 = edges[edge]
+        return v2 if v1 == vertex else v1
+
+    def get_direction(v1: int, v2: int) -> Vector:
+        return (coords[v2] - coords[v1]).normalized()
+
+    def walk(vertex: int, edge: int) -> list[int]:
+        chain = [vertex]
+        while True:
+            used_edges.add(edge)
+            previous_vertex, vertex = vertex, get_other_vertex(edge, vertex)
+            chain.append(vertex)
+            next_edges = [e for e in vertex_edges[vertex] if e not in used_edges]
+            if not next_edges:  # An end or a closed loop.
+                return chain
+            if len(vertex_edges[vertex]) == 2:
+                edge = next_edges[0]
+                continue
+            direction = get_direction(previous_vertex, vertex)
+            edge = max(next_edges, key=lambda e: direction.dot(get_direction(vertex, get_other_vertex(e, vertex))))
+            if direction.dot(get_direction(vertex, get_other_vertex(edge, vertex))) < COLLINEAR_TOLERANCE:
+                return chain
+
+    chains: list[list[int]] = []
+    # Ends first so straight chains run through junctions, then junctions for branches,
+    # then whatever is left are closed loops.
+    for is_start_vertex in (lambda d: d == 1, lambda d: d > 2, lambda d: True):
+        for vertex in sorted(vertex_edges):
+            if not is_start_vertex(len(vertex_edges[vertex])):
+                continue
+            for edge in vertex_edges[vertex]:
+                if edge not in used_edges:
+                    chain = walk(vertex, edge)
+                    if chain[0] > chain[-1]:
+                        chain.reverse()
+                    chains.append(chain)
+
+    inner_vertices = {v for chain in chains for v in chain[1:-1]}
+    result: list[EdgeChain] = []
+    for chain in chains:
+        points = [coords[chain[0]]]
+        for i in range(1, len(chain) - 1):
+            to_next = coords[chain[i + 1]] - coords[chain[i]]
+            if (coords[chain[i]] - points[-1]).normalized().dot(to_next.normalized()) < COLLINEAR_TOLERANCE:
+                points.append(coords[chain[i]])
+        points.append(coords[chain[-1]])
+        is_closed = chain[0] == chain[-1]
+        junction_ends = (
+            not is_closed and chain[0] in inner_vertices,
+            not is_closed and chain[-1] in inner_vertices,
+        )
+        result.append(EdgeChain(points, junction_ends))
+    return result
 
 
 class DumbProfileRegenerator:
@@ -1131,6 +1252,183 @@ class EditExtrusionAxis(bpy.types.Operator, tool.Ifc.Operator):
         return {"FINISHED"}
 
 
+class DrawProfilesFromEdges(bpy.types.Operator, tool.Ifc.Operator):
+    bl_idname = "bim.draw_profiles_from_edges"
+    bl_label = "Add Profiles Along Edges"
+    bl_description = (
+        "Add elements of the active profile type along the edges of the active non-IFC mesh.\n"
+        "Uses the selected edges, or all edges if none are selected"
+    )
+    bl_options = {"REGISTER", "UNDO"}
+
+    reverse: bpy.props.BoolProperty(
+        name="Reverse Direction",
+        description="Draw each path from its other end. Swaps left and right cardinal points",
+        default=False,
+    )
+    add_bends: bpy.props.BoolProperty(
+        name="Add Bends",
+        description=(
+            "Add bend fittings at the corners of duct and pipe segments with circular or rectangular profiles, "
+            "instead of mitred joints"
+        ),
+        default=True,
+    )
+    bend_radius: bpy.props.FloatProperty(
+        name="Bend Inner Radius",
+        description="Inner radius of the bends. 0 uses the profile size (a bend radius of 1.5 diameters)",
+        default=0.0,
+        min=0.0,
+        subtype="DISTANCE",
+    )
+    bend_length: bpy.props.FloatProperty(
+        name="Bend Straight Length",
+        description="Length of the straight ends of the bends",
+        default=0.0,
+        min=0.0,
+        subtype="DISTANCE",
+    )
+
+    if TYPE_CHECKING:
+        reverse: bool
+        add_bends: bool
+        bend_radius: float
+        bend_length: float
+
+    @classmethod
+    def poll(cls, context):
+        if not is_edge_path_object(context.active_object):
+            cls.poll_message_set("Select a non-IFC mesh with edges")
+            return False
+        return True
+
+    def _execute(self, context):
+        props = tool.Model.get_model_props()
+        if not (relating_type_id := tool.Blender.get_enum_safe(props, "relating_type_id")):
+            self.report({"ERROR"}, "No relating type selected")
+            return {"CANCELLED"}
+        relating_type = tool.Ifc.get().by_id(int(relating_type_id))
+        if tool.Model.get_usage_type(relating_type) != "PROFILE":
+            self.report({"ERROR"}, "The relating type must have a material profile set")
+            return {"CANCELLED"}
+
+        obj = context.active_object
+        if obj.mode != "OBJECT":
+            bpy.ops.object.mode_set(mode="OBJECT")
+        has_selected_edges = any(e.select for e in obj.data.edges)
+        chains = get_mesh_edge_chains(obj, selected_only=has_selected_edges)
+
+        unit_scale = ifcopenshell.util.unit.calculate_unit_scale(tool.Ifc.get())
+        profile = self.get_profile(relating_type)
+        is_circular = bool(profile and profile.is_a("IfcCircleProfileDef"))
+        is_flow_segment = relating_type.is_a("IfcFlowSegmentType")
+        can_bend = (
+            self.add_bends and is_flow_segment and profile and (is_circular or profile.is_a("IfcRectangleProfileDef"))
+        )
+        # A branch of a centred circular segment ends on the surface of the segment it joins.
+        branch_offset = profile.Radius * unit_scale if is_circular and int(props.cardinal_point) == 5 else 0.0
+
+        created: list[bpy.types.Object] = []
+        self.skipped_bends = 0
+        for chain in chains:
+            points = list(chain.points)
+            junction_ends = list(chain.junction_ends)
+            if self.reverse:
+                points.reverse()
+                junction_ends.reverse()
+            if branch_offset:
+                for is_junction, i, j in ((junction_ends[0], 0, 1), (junction_ends[1], -1, -2)):
+                    if is_junction and (points[j] - points[i]).length > branch_offset * 2:
+                        points[i] = points[i] + (points[j] - points[i]).normalized() * branch_offset
+            result = DumbProfileGenerator(relating_type).generate("POLYLINE", polyline_points=points)
+            if not result:
+                continue
+            profiles, is_polyline_closed = result
+            segment_objs = [p["obj"] for p in profiles]
+            created.extend(segment_objs)
+            if can_bend and len(segment_objs) > 1:
+                created.extend(self.join_with_bends(segment_objs, is_polyline_closed, is_circular, profile, unit_scale))
+            else:
+                join_polyline_profiles(profiles, is_polyline_closed)
+
+        if not created:
+            self.report({"WARNING"}, "No elements were created")
+            return {"CANCELLED"}
+        for selected_obj in context.selected_objects:
+            selected_obj.select_set(False)
+        for new_obj in created:
+            new_obj.select_set(True)
+        context.view_layer.objects.active = created[-1]
+        message = f"Created {len(created)} elements along {len(chains)} path(s)"
+        if self.skipped_bends:
+            message += f", {self.skipped_bends} corner(s) without a bend were mitred"
+        self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+    def get_profile(self, relating_type: ifcopenshell.entity_instance) -> Optional[ifcopenshell.entity_instance]:
+        material = ifcopenshell.util.element.get_material(relating_type)
+        if not material or not material.is_a("IfcMaterialProfileSet"):
+            return None
+        return material.CompositeProfile or material.MaterialProfiles[0].Profile
+
+    def join_with_bends(
+        self,
+        segment_objs: list[bpy.types.Object],
+        is_polyline_closed: bool,
+        is_circular: bool,
+        profile: ifcopenshell.entity_instance,
+        unit_scale: float,
+    ) -> list[bpy.types.Object]:
+        """Join consecutive segments with bend fittings where possible, otherwise with mitres.
+
+        :return: The created fittings.
+        """
+        # lazy import to avoid circular import errors
+        from bonsai.bim.module.model.mep import MEPGenerator
+
+        if self.bend_radius:
+            radius = self.bend_radius
+        elif is_circular:
+            radius = profile.Radius * 2 * unit_scale
+        else:
+            radius = max(profile.XDim, profile.YDim) * unit_scale
+
+        directions = [o.matrix_world.col[2].to_3d().normalized() for o in segment_objs]
+        for segment_obj in segment_objs:
+            MEPGenerator().setup_ports(segment_obj)
+
+        fittings: list[bpy.types.Object] = []
+        corners = list(zip(range(len(segment_objs) - 1), range(1, len(segment_objs))))
+        if is_polyline_closed:
+            corners.append((len(segment_objs) - 1, 0))
+        for i, j in corners:
+            obj1, obj2 = segment_objs[i], segment_objs[j]
+            is_straight = directions[i].dot(directions[j]) > COLLINEAR_TOLERANCE
+            # Circular segments are rolled around their axes by the bend to match each other,
+            # rectangular ones only get a bend if their sides already match.
+            if not is_straight:
+                try:
+                    bpy.ops.bim.mep_add_bend(
+                        start_segment_id=tool.Ifc.get_entity(obj1).id(),
+                        end_segment_id=tool.Ifc.get_entity(obj2).id(),
+                        radius=radius,
+                        start_length=self.bend_length,
+                        end_length=self.bend_length,
+                    )
+                    fittings.append(bpy.context.active_object)
+                    continue
+                except Exception:  # The bend reports why it is not possible, fall back to a mitre.
+                    pass
+            if not is_straight:
+                self.skipped_bends += 1
+            DumbProfileJoiner().join_V(obj2, obj1)
+            bpy.ops.bim.mep_connect_elements(
+                obj1_guid=tool.Ifc.get_entity(obj1).GlobalId,
+                obj2_guid=tool.Ifc.get_entity(obj2).GlobalId,
+            )
+        return fittings
+
+
 class DrawPolylineProfile(bpy.types.Operator, PolylineOperator, tool.Ifc.Operator):
     bl_idname = "bim.draw_polyline_profile"
     bl_label = "Draw Polyline Profile"
@@ -1158,28 +1456,7 @@ class DrawPolylineProfile(bpy.types.Operator, PolylineOperator, tool.Ifc.Operato
         model_props = tool.Model.get_model_props()
 
         profiles, is_polyline_closed = DumbProfileGenerator(self.relating_type).generate("POLYLINE")
-        if profiles:
-            if is_polyline_closed:
-                for profile1, profile2 in zip(profiles, profiles[1:] + [profiles[0]]):
-                    DumbProfileJoiner().join_V(profile2["obj"], profile1["obj"])
-            else:
-                if len(profiles) == 1:
-                    profile1 = profiles[0]
-                    element1 = tool.Ifc.get_entity(profile1["obj"])
-                    if element1.is_a("IfcFlowSegment") or element1.is_a("IfcFlowFitting"):
-                        # lazy import to avoid circular import errors
-                        from bonsai.bim.module.model.mep import MEPGenerator
-
-                        MEPGenerator().setup_ports(profile1["obj"])
-                else:
-                    connect_IfcFlowSegments = tool.Ifc.get_entity(profiles[0]["obj"]).is_a("IfcFlowSegment")
-                    for profile1, profile2 in zip(profiles[:-1], profiles[1:]):
-                        DumbProfileJoiner().join_V(profile2["obj"], profile1["obj"])
-                        if connect_IfcFlowSegments:
-                            bpy.ops.bim.mep_connect_elements(
-                                obj1_guid=tool.Ifc.get_entity(profile1["obj"]).GlobalId,
-                                obj2_guid=tool.Ifc.get_entity(profile2["obj"]).GlobalId,
-                            )
+        join_polyline_profiles(profiles, is_polyline_closed)
 
     def modal(self, context, event):
         return IfcStore.execute_ifc_operator(self, context, event, method="MODAL")

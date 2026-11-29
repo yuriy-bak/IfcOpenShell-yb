@@ -148,6 +148,7 @@ classes = (
     profile.ChangeProfileDepth,
     profile.DisableEditingExtrusionAxis,
     profile.DrawPolylineProfile,
+    profile.DrawProfilesFromEdges,
     profile.EditExtrusionAxis,
     profile.EnableEditingExtrusionAxis,
     profile.ExtendProfile,

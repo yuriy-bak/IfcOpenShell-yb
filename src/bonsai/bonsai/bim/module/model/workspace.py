@@ -28,6 +28,7 @@ import bonsai.core.model as core
 import bonsai.tool as tool
 from bonsai.bim.helper import draw_attribute, prop_with_search
 from bonsai.bim.module.model.data import AuthoringData, ItemData
+from bonsai.bim.module.model.profile import is_edge_path_object
 from bonsai.bim.module.model.prop import get_ifc_class
 from bonsai.bim.module.model.wall import DumbWallAligner, DumbWallJoiner
 from bonsai.bim.module.system.data import PortData
@@ -636,6 +637,20 @@ class CreateObjectUI:
             row = cls.layout.row(align=True)
             row.prop(data=cls.props, property="rl_mode", text="RL Mode" if ui_context != "TOOL_HEADER" else "RL")
 
+        if (
+            AuthoringData.data["relating_type_data"].get("usage") == "PROFILE"
+            and ifc_class not in ("IfcColumnType", "IfcPileType")
+            and is_edge_path_object(context.active_object)
+        ):
+            row = cls.layout.row(align=True) if ui_context != "TOOL_HEADER" else row
+            add_layout_hotkey_operator(
+                row,
+                "Add Along Edges",
+                "S_A",
+                "Generate elements along the edges of the selected mesh",
+                ui_context,
+            )
+
     @classmethod
     def draw_thumbnail(cls, context: bpy.types.Context) -> None:
         assert context.region
@@ -1175,6 +1190,12 @@ class Hotkey(bpy.types.Operator, tool.Ifc.Operator):
             and tool.Model.get_usage_type(relating_type) == "LAYER2"
         ):
             return bpy.ops.bim.draw_walls_from_slab("INVOKE_DEFAULT")
+        elif (
+            tool.Model.get_usage_type(relating_type) == "PROFILE"
+            and relating_type_class not in ("IfcColumnType", "IfcPileType")
+            and is_edge_path_object(bpy.context.active_object)
+        ):
+            return bpy.ops.bim.draw_profiles_from_edges()
 
         for obj in tool.Blender.get_selected_objects():
             obj.select_set(False)

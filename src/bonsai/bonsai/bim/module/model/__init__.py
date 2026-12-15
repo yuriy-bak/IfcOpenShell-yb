@@ -23,6 +23,7 @@ from typing import NamedTuple
 import bpy
 
 import bonsai.tool as tool
+from bonsai.bim.module.drawing import icon_toolbar
 
 from . import (
     array,
@@ -303,6 +304,9 @@ classes = (
     mep.GizmoPipeSegmentEdition,
     mep.GizmoDuctSegmentEdition,
     mep.GizmoMEPActions,
+    icon_toolbar.GizmoToolbarProxy,
+    icon_toolbar.BIM_OT_icon_toolbar_expand,
+    icon_toolbar.GizmoIconToolbar,
     external.ApplyExternalParametricGeometry,
 )
 
@@ -383,6 +387,7 @@ def unregister():
     # uninstall here so addon disable / Blender shutdown doesn't leak them.
     decorator.MEPSystemPathDecorator.uninstall()
     decorator.WallSystemPathDecorator.uninstall()
+    icon_toolbar.uninstall()
 
     if not bpy.app.background:
         for tool_data in reversed(tools):

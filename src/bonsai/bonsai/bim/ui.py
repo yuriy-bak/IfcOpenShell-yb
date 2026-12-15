@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING, Literal, Optional
 
 import bpy
 import platformdirs
-from bpy.props import BoolProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 from bpy.types import Panel
 from ifcopenshell.util.doc import (
     get_entity_doc,
@@ -282,8 +282,41 @@ class GizmoPreferences(bpy.types.PropertyGroup):
         description="Show interactive gizmos in the 3D viewport for parametric elements",
     )
 
+    icon_placement: EnumProperty(
+        name="Icon Placement",
+        items=(
+            ("ELEMENT", "At Element", "Action icons sit on the element, at the place they act on"),
+            (
+                "TOOLBAR",
+                "Toolbar",
+                "Action icons are gathered in one horizontal toolbar with a constant on-screen size; "
+                "hovering an icon shows where it acts in the model",
+            ),
+        ),
+        default="ELEMENT",
+        description="Where action icons (edit, validate / cancel, join, split, extend, port locks...) are shown",
+    )
+    toolbar_position: EnumProperty(
+        name="Toolbar Position",
+        items=(
+            ("SELECTION", "Above Selection", "Toolbar follows the selection, just above it on screen"),
+            ("TOP", "Viewport Top", "Toolbar stays at the top centre of the 3D viewport"),
+        ),
+        default="SELECTION",
+    )
+    toolbar_scale: FloatProperty(
+        name="Toolbar Scale",
+        default=1.0,
+        min=0.3,
+        soft_max=3.0,
+        description="Toolbar icon size, relative to Preferences > Viewport > Gizmo Size",
+    )
+
     if TYPE_CHECKING:
         draw_gizmos_in_3d_viewport: bool
+        icon_placement: Literal["ELEMENT", "TOOLBAR"]
+        toolbar_position: Literal["SELECTION", "TOP"]
+        toolbar_scale: float
 
 
 _gizmo_pref_entry = None
@@ -797,6 +830,12 @@ class BIM_ADDON_preferences(bpy.types.AddonPreferences):
 
         layout.prop(self.gizmos, "draw_gizmos_in_3d_viewport")
         if self.gizmos.draw_gizmos_in_3d_viewport:
+            row = layout.row()
+            row.prop(self.gizmos, "icon_placement", expand=True)
+            if self.gizmos.icon_placement == "TOOLBAR":
+                row = layout.row()
+                row.prop(self.gizmos, "toolbar_position", expand=True)
+                layout.prop(self.gizmos, "toolbar_scale")
             bonsai.bim.helper.draw_expandable_panel(
                 layout,
                 context,

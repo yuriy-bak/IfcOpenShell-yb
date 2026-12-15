@@ -1819,6 +1819,14 @@ def should_flip_extend_arrow(
     return screen_delta.x > EXTEND_FLIP_EPSILON
 
 
+def toolbar_collect(group, context: bpy.types.Context) -> None:
+    """Hand the group's visible action icons to the icon toolbar (no-op
+    unless Preferences > Gizmos > Icon Placement is "Toolbar")."""
+    from bonsai.bim.module.drawing import icon_toolbar
+
+    icon_toolbar.collect(group, context)
+
+
 def setup_icon_gizmo(
     gizmo_group: bpy.types.GizmoGroup,
     gizmo_type: str,
@@ -5092,11 +5100,13 @@ class BillboardingGizmoGroupMixin:
 
     def refresh(self, context: bpy.types.Context) -> None:
         self.position_gizmos(context)
+        toolbar_collect(self, context)
 
     def draw_prepare(self, context: bpy.types.Context) -> None:
         if apply_transform_modal_draw_gate(self, context):
             return
         self.position_gizmos(context)
+        toolbar_collect(self, context)
 
     def setup_icon_gizmo(
         self,
@@ -5337,6 +5347,8 @@ class BaseParametricGizmoGroup:
     #   [Validate] [Cancel] [Cycle]
     #      0.0       0.5     0.87   <- X positions (ICON_VALIDATE_X + offset)
     EDITING_ICON_SCALE = 0.2  # Scale for editing icon gizmos (validate, cancel, cycle)
+    # Icon toolbar: the edit row (pen / validate / cancel ...) leads the row.
+    TOOLBAR_ORDER: ClassVar[int] = 10
     ICON_VALIDATE_X = 0.0  # X position of validate (checkmark) icon
     ICON_CANCEL_X = 0.5  # X offset from validate for cancel (X) icon
     ICON_CYCLE_X = 0.87  # X offset from validate for cycle (arrow) icon
@@ -5839,6 +5851,7 @@ class BaseParametricGizmoGroup:
         self.update_editing_gizmos(context, mw, props)
         self.update_dimension_gizmos(mw, props)
         self._refresh_element_specific(context, mw, props)
+        toolbar_collect(self, context)
 
     def _refresh_element_specific(self, context: bpy.types.Context, mw: "Matrix", props) -> None:
         """Override for element-specific refresh logic.
@@ -6548,6 +6561,7 @@ class BaseParametricGizmoGroup:
             gizmo.draw_prepare(context)
 
         self._refresh_element_specific(context, mw, props)
+        toolbar_collect(self, context)
 
     def _update_dimension_gizmo_positions(self, context: bpy.types.Context, mw: "Matrix", props) -> None:
         """Update dimension gizmo positions based on view direction.
@@ -6730,6 +6744,7 @@ class BaseSchematicGizmoGroup(BaseParametricGizmoGroup):
         self._reconcile_draw_handler(props)
         self._refresh_element_specific(context, mw, props)
         self._update_hovered_feature()
+        toolbar_collect(self, context)
 
     def draw_prepare(self, context: bpy.types.Context) -> None:
         if not self.is_setup_complete():
@@ -6747,6 +6762,7 @@ class BaseSchematicGizmoGroup(BaseParametricGizmoGroup):
         self._reconcile_draw_handler(props)
         self._refresh_element_specific(context, mw, props)
         self._update_hovered_feature()
+        toolbar_collect(self, context)
 
     def _update_hovered_feature(self) -> None:
         """Record which feature tag the user is currently hovering on.
@@ -7117,6 +7133,7 @@ class BaseIconActionGroup(BillboardingGizmoGroupMixin):
     """
 
     action_configs: ClassVar[list[IconActionConfig]] = []
+    TOOLBAR_ORDER: ClassVar[int] = 30
 
     # Layout constants. Icons appear above the active object's bounding box,
     # billboarded toward the camera. Tweak per-subclass if a feature needs a

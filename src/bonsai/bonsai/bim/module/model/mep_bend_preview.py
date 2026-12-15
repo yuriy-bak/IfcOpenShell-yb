@@ -356,11 +356,15 @@ class GizmoBendPreview(bpy.types.GizmoGroup):
         self.cancel_icon.color_highlight = highlight_color
         self.cancel_icon.target_set_operator("bim.cancel_bend_preview")
 
+    TOOLBAR_ORDER = 5
+
     def refresh(self, context):
         self._position_gizmos(context)
+        gizmo.toolbar_collect(self, context)
 
     def draw_prepare(self, context):
         self._position_gizmos(context)
+        gizmo.toolbar_collect(self, context)
 
     def _position_gizmos(self, context):
         """Place gizmos at the bend intersection using the current scene

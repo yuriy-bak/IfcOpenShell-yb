@@ -2631,6 +2631,12 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
     BEND_ANCHOR_CONFIGS: ClassVar[set[str]] = {"join", "unjoin_pair"}
     UNJOIN_CONFIGS: ClassVar[set[str]] = {"unjoin_start", "unjoin_end", "unjoin_pair"}
     ENDPOINT_SCALE_RATIO: ClassVar[float] = 0.5
+    # Icon toolbar: one button per kind for the two segment ends.
+    TOOLBAR_MERGE_TYPES: ClassVar[tuple[str, ...]] = (
+        "VIEW3D_GT_lock_open",
+        "VIEW3D_GT_lock_closed",
+        "VIEW3D_GT_wall_link_toggle",
+    )
 
     LOCK_ICON_CONFIGS: ClassVar[dict[str, tuple[str, str]]] = {
         "lock_start_open":   ("VIEW3D_GT_lock_open",   "START"),

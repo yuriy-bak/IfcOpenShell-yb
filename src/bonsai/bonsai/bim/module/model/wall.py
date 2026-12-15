@@ -2768,6 +2768,7 @@ class _WallGeomCachedBillboardingMixin(gizmo.BillboardingGizmoGroupMixin):
         self._wall_connections_cache = None
         self._wall_pair_predicate_cache = None
         self.position_gizmos(context)
+        gizmo.toolbar_collect(self, context)
 
 
 def _get_wall_geom_cached(group: "bpy.types.GizmoGroup", obj: bpy.types.Object) -> dict | None:
@@ -4026,6 +4027,8 @@ class GizmoWallUnjoinSingle(bpy.types.GizmoGroup, _WallGeomCachedBillboardingMix
     # a one-time console warning. The cap exists because Blender only permits
     # GizmoGroup to allocate gizmos inside setup() — draw_prepare / refresh-time
     # creation is forbidden — so the pool must be sized upfront for the worst case.
+    TOOLBAR_ORDER = 40
+    TOOLBAR_MERGE_TYPES = ("VIEW3D_GT_wall_link_toggle",)
     POOL_SIZE = 16
     ICON_SCALE = 0.35
     SLAB_STACK_MAX = 5
@@ -4198,6 +4201,8 @@ class GizmoSlabUnjoinWalls(bpy.types.GizmoGroup, gizmo.BillboardingGizmoGroupMix
     bl_region_type = "WINDOW"
     bl_options = {"3D", "PERSISTENT"}
 
+    TOOLBAR_ORDER = 40
+    TOOLBAR_MERGE_TYPES = ("VIEW3D_GT_wall_link_toggle",)
     POOL_SIZE = 16
     ICON_SCALE = 0.35
 

@@ -2460,6 +2460,11 @@ class _MEPSegmentEditionMixin:
         current_length = max((c[2] for c in obj.bound_box), default=0.0) if obj is not None else 0.0
         if cursor_local.z < current_length:
             gz.matrix_basis = gz.matrix_basis @ gizmo.EXTEND_FLIP_MIRROR_X
+        # Toolbar hover: the part that grows (extend) or is cut off (trim),
+        # from the nearest end to the cursor projection.
+        end_z = 0.0 if cursor_local.z < current_length / 2.0 else current_length
+        trim = 0.0 < cursor_local.z < current_length
+        gizmo.toolbar_target(gz, projected_world, span_from=mw @ Vector((0.0, 0.0, end_z)), trim=trim)
 
         if hasattr(self, "split_gizmo"):
             split_gz = self.split_gizmo

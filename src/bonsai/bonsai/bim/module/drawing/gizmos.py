@@ -1827,12 +1827,12 @@ def toolbar_collect(group, context: bpy.types.Context) -> None:
     icon_toolbar.collect(group, context)
 
 
-def toolbar_target(gz, point) -> None:
+def toolbar_target(gz, point, span_from=None, trim: bool = False) -> None:
     """Tell the icon toolbar where ``gz`` acts (hover leader); ``None`` = no
     leader (the icon acts on the whole element)."""
     from bonsai.bim.module.drawing import icon_toolbar
 
-    icon_toolbar.set_target(gz, point)
+    icon_toolbar.set_target(gz, point, span_from, trim)
 
 
 def setup_icon_gizmo(

@@ -481,14 +481,24 @@ def _anchor(gz) -> Vector:
 # on-element position.
 NO_LEADER = object()
 _targets: dict[int, Any] = {}
+_spans: dict[int, tuple[Vector, Vector, bool]] = {}
+TRIM_COLOR = (0.9, 0.2, 0.2, 1.0)
 # Icons that act on the whole element: no leader unless a group says otherwise.
 NO_LEADER_TYPES = {"VIEW3D_GT_pen", "VIEW3D_GT_validate", "VIEW3D_GT_cancel", "VIEW3D_GT_array_all", "VIEW3D_GT_cycle"}
 
 
-def set_target(gz, point: Optional[Vector]) -> None:
+def set_target(gz, point: Optional[Vector], span_from: Optional[Vector] = None, trim: bool = False) -> None:
+    """``span_from``: also highlight the stretch from there to ``point`` on
+    hover, red when it is cut off (``trim``), in the hover colour when it grows."""
     if len(_targets) > 4096:
         _targets.clear()
-    _targets[_gizmo_id(gz)] = NO_LEADER if point is None else point.copy()
+        _spans.clear()
+    pid = _gizmo_id(gz)
+    _targets[pid] = NO_LEADER if point is None else point.copy()
+    if span_from is None or point is None:
+        _spans.pop(pid, None)
+    else:
+        _spans[pid] = (span_from.copy(), point.copy(), trim)
 
 
 def _leader_target(gz, anchor: Vector) -> Optional[Vector]:
@@ -679,6 +689,8 @@ def _draw_leaders(context, st: ToolbarState) -> None:
     prefs = tool.Blender.get_addon_preferences()
     color = (*prefs.decorator_color_selected[:3], 1.0)
     lines = []
+    trim_lines = []
+    grow_lines = []
     for e in hovered:
         slot = st.slots.get(e.key)
         start = slot_world(context, slot)[0] if slot is not None else None
@@ -693,18 +705,24 @@ def _draw_leaders(context, st: ToolbarState) -> None:
             lines.extend(v for a, b in zip(ring, ring[1:]) for v in (a, b))
             if start is not None and not (e.merged and _expanded["key"] == e.key):
                 lines.extend((start, anchor))
-    if not lines:
+            span = _spans.get(_gizmo_id(gz))
+            if span is not None and (span[0] - span[1]).length > 1e-6:
+                (trim_lines if span[2] else grow_lines).extend((span[0], span[1]))
+    if not lines and not trim_lines and not grow_lines:
         return
     shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
-    batch = batch_for_shader(shader, "LINES", {"pos": [tuple(v) for v in lines]})
     region = context.region
     old_depth = gpu.state.depth_test_get()
     gpu.state.depth_test_set("NONE")
     gpu.state.blend_set("ALPHA")
     shader.uniform_float("viewportSize", (region.width, region.height))
-    shader.uniform_float("lineWidth", 2.0)
-    shader.uniform_float("color", color)
-    batch.draw(shader)
+    for pts, col, width in ((lines, color, 2.0), (grow_lines, color, 4.0), (trim_lines, TRIM_COLOR, 4.0)):
+        if not pts:
+            continue
+        batch = batch_for_shader(shader, "LINES", {"pos": [tuple(v) for v in pts]})
+        shader.uniform_float("lineWidth", width)
+        shader.uniform_float("color", col)
+        batch.draw(shader)
     gpu.state.depth_test_set(old_depth)
     gpu.state.blend_set("NONE")
 
@@ -763,6 +781,7 @@ def uninstall() -> None:
     _states.clear()
     _placed.clear()
     _targets.clear()
+    _spans.clear()
 
 
 # --- merged buttons -----------------------------------------------------------------

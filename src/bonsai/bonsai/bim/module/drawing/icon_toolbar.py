@@ -57,7 +57,7 @@ import bonsai.tool as tool
 
 # Sizes in toolbar units: 1 unit = Viewport > Gizmo Size px * UI scale * Toolbar Scale.
 GLYPH_SCALE = 0.5  # icon tris span about +-0.4, so ~0.4 unit wide
-SLOT_WIDTH = 0.7
+SLOT_WIDTH = 0.6
 GROUP_GAP = 0.3
 ROW_CLEARANCE = 0.55  # icon centre above / below the selection outline
 TOP_CLEARANCE = 0.55  # icon centre below the top of the viewport (Viewport Top)

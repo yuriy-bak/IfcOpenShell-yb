@@ -246,13 +246,15 @@ def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, fl
     lines = []
     if overlay.show_text:
         obj = getattr(context, "active_object", None)
-        lines.append("User Orthographic Meters")
-        names = []
-        try:
-            names.append(context.view_layer.active_layer_collection.name)
-        except AttributeError:
-            pass
-        names.extend(c.name for c in (getattr(obj, "users_collection", None) or ())[:1])
+        lines.append("User Orthographic")
+        # The line names the active object's collection (Bonsai: its storey);
+        # without an active object, the active collection.
+        names = [c.name for c in (getattr(obj, "users_collection", None) or ())[:1]]
+        if not names:
+            try:
+                names.append(context.view_layer.active_layer_collection.name)
+            except AttributeError:
+                pass
         for coll in names or [""]:
             lines.append(f"({context.scene.frame_current}) {coll} | {obj.name if obj else ''}")
     n_lines = len(lines) + (9 if overlay.show_stats else 0)
@@ -267,7 +269,7 @@ def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, fl
     if overlay.show_stats:
         width = max(width, 180.0 * ui)
     top = _top_limit(context)
-    return (left - 5.0 * ui, top - n_lines * line_h - 0.5 * line_h, left + width * 1.15 + 10.0 * ui, top)
+    return (left - 5.0 * ui, top - n_lines * line_h - 0.5 * line_h, left + width + 8.0 * ui, top)
 
 
 def _selection_points(context: bpy.types.Context) -> list[Vector]:

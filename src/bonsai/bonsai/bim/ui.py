@@ -300,7 +300,8 @@ class GizmoPreferences(bpy.types.PropertyGroup):
         name="Toolbar Position",
         items=(
             ("SELECTION", "Above Selection", "Toolbar follows the selection, just above it on screen"),
-            ("TOP", "Viewport Top", "Toolbar stays at the top centre of the 3D viewport"),
+            ("TOP", "Viewport Top", "Toolbar stays at the top right of the 3D viewport, next to the navigation gizmo"),
+            ("BOTTOM", "Viewport Bottom", "Toolbar stays at the bottom centre of the 3D viewport"),
         ),
         default="SELECTION",
     )
@@ -315,7 +316,7 @@ class GizmoPreferences(bpy.types.PropertyGroup):
     if TYPE_CHECKING:
         draw_gizmos_in_3d_viewport: bool
         icon_placement: Literal["ELEMENT", "TOOLBAR"]
-        toolbar_position: Literal["SELECTION", "TOP"]
+        toolbar_position: Literal["SELECTION", "TOP", "BOTTOM"]
         toolbar_scale: float
 
 

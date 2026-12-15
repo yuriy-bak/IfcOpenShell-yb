@@ -192,6 +192,37 @@ def _top_limit(context: bpy.types.Context) -> float:
     return top
 
 
+def _free_bounds(context: bpy.types.Context) -> tuple[float, float, float]:
+    """(left, right, bottom) of the region part not covered by overlapping
+    (transparent) toolbar, sidebar, footer and asset shelf regions."""
+    region = context.region
+    left, right, bottom = 0.0, float(region.width), 0.0
+    area = getattr(context, "area", None)
+    if area is None:
+        return left, right, bottom
+    for r in area.regions:
+        if r.width <= 1 or r.height <= 1 or r == region:
+            continue
+        if not (region.x <= r.x < region.x + region.width and region.y <= r.y < region.y + region.height):
+            continue
+        rx, ry = r.x - region.x, r.y - region.y
+        if r.type == "TOOLS":
+            left = max(left, float(rx + r.width))
+        elif r.type == "UI":
+            right = min(right, float(rx))
+        elif r.type in {"FOOTER", "ASSET_SHELF", "ASSET_SHELF_HEADER", "TOOL_PROPS"} and ry < region.height / 2:
+            bottom = max(bottom, float(ry + r.height))
+    return left, right, bottom
+
+
+def _navigate_width(context: bpy.types.Context) -> float:
+    space = getattr(context, "space_data", None)
+    if space is None or not getattr(space, "show_gizmo", True) or not getattr(space, "show_gizmo_navigate", True):
+        return 0.0
+    ui = getattr(context.preferences.system, "ui_scale", 0.0) or 1.0
+    return (getattr(context.preferences.view, "gizmo_size_navigate_v3d", 80) + 30.0) * ui
+
+
 def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, float] | None:
     """Approximate (x0, y0, x1, y1) of the viewport text info (view name,
     object name, statistics) drawn in the top-left corner."""
@@ -534,8 +565,15 @@ def _layout(context, entries: list[Entry]) -> dict[tuple, tuple[float, float]]:
     prefs = _gizmo_prefs()
     position = getattr(prefs, "toolbar_position", "SELECTION") if prefs else "SELECTION"
 
-    cx = region.width / 2.0
+    left, right, bottom = _free_bounds(context)
+    cx = (left + right) / 2.0
     y = top - TOP_CLEARANCE * upx
+    if position == "TOP":
+        # Right-aligned: the left end stays put whatever the object name length.
+        cx = right - _navigate_width(context) - width / 2.0 - BACKDROP_PAD * upx
+        cx = max(cx, left + width / 2.0 + margin)
+    elif position == "BOTTOM":
+        y = bottom + TOP_CLEARANCE * upx
     if position == "SELECTION":
         points = [p for p in _selection_points(context) if 0 <= p.x <= region.width and 0 <= p.y <= region.height]
         if points:
@@ -553,16 +591,16 @@ def _layout(context, entries: list[Entry]) -> dict[tuple, tuple[float, float]]:
                 y = below
             else:
                 y = top - TOP_CLEARANCE * upx
-    y = min(max(y, margin), top - TOP_CLEARANCE * upx)
+    y = min(max(y, bottom + margin), top - TOP_CLEARANCE * upx)
     # Keep clear of the text info in the top-left corner: move right past it,
     # or below it when the row does not fit beside it.
-    text = _text_info_rect(context)
+    text = _text_info_rect(context) if position != "BOTTOM" else None
     if text is not None:
         half_w = width / 2.0 + BACKDROP_PAD * upx
         half_h = BACKDROP_HEIGHT * upx / 2.0
         if cx - half_w < text[2] and y + half_h > text[1]:
             shifted = text[2] + half_w
-            if shifted + half_w <= region.width - margin * 0.5:
+            if position != "TOP" and shifted + half_w <= region.width - margin * 0.5:
                 cx = max(cx, shifted)
             else:
                 y = min(y, text[1] - half_h)

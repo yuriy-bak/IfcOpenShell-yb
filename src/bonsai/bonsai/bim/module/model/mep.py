@@ -2418,28 +2418,45 @@ class SplitDuctSegmentAtCursor(bpy.types.Operator, tool.Ifc.Operator):
 # laid out in screen space around it. "World" mode is unchanged.
 
 SEGMENT_ANCHOR_SAMPLES = 33
-# Distances in icon units (1 unit = Viewport > Gizmo Size pixels).
-SEGMENT_ANCHOR_BORDER = 0.8  # keep the anchor this far inside the region
-SEGMENT_ROW_GAP = 0.35  # pen centre from the segment outline, sideways on screen
+# Distances and icon radii in icon units (1 unit = Viewport > Gizmo Size
+# pixels times Icon Screen Scale). Radii are rough on-screen footprints used
+# to keep icons from overlapping.
+SEGMENT_ANCHOR_BORDER = 0.6  # keep the pen row this far inside the region
+SEGMENT_ROW_GAP = 0.35  # pen centre from the segment outline, sideways
 SEGMENT_ACTIONS_STEP = 0.5  # action row (select path, ...) next to the pen, along the segment
 SEGMENT_PORT_ICON_PUSH = 0.35  # port icons pushed out past the segment ends
-SEGMENT_PORT_CURSOR_CLEARANCE = 0.7  # port icon moves beside the end when the cursor icons are closer
-SEGMENT_PORT_SIDE_GAP = 0.45  # port icon beside the end: clear of the extend arrow
+SEGMENT_PORT_SIDE_GAP = 0.4  # port icon beside an end, from the outline
+SEGMENT_ICON_MARGIN = 0.05
+SEGMENT_RADIUS_CURSOR = 0.25  # extend / split icons at the cursor
+SEGMENT_RADIUS_PORT = 0.18
+SEGMENT_RADIUS_PEN = 0.25
+SEGMENT_RADIUS_ACTION = 0.2
+SEGMENT_CURSOR_STACK = 0.4  # split icon offset, as in _MEPSegmentEditionMixin
+SEGMENT_PEN_FRACTIONS = (0.5, 0.35, 0.65, 0.2, 0.8, 0.08, 0.92)
+SEGMENT_ROW_GAP_STEPS = (1.0, 2.0, 3.0, 4.5)  # pen further out when nothing closer is free
 
 
 class SegmentIconLayout:
-    """Screen-size layout frame for one flow segment.
+    """Screen-size layout of the icons of one selected flow segment.
 
-    ``origin`` is the pen position: beside the middle of the on-screen part
-    of the axis, on the side opposite the split icon, clear of the segment
-    outline. ``outward`` points away from the segment and ``along`` runs
-    parallel to it, both in the view plane; ``k`` is the icon scale there."""
+    Computed in one place for both gizmo groups (segment edition: pen row,
+    extend / split at the cursor; MEP actions: select path, port locks) so
+    the icons can be placed around each other: cursor icons are fixed, port
+    icons go past the ends (or beside them), and the pen row with the action
+    row takes the first free spot beside the visible part of the segment.
 
-    def __init__(self, origin: Vector, outward: Vector, along: Vector, k: float):
-        self.origin = origin
-        self.outward = outward
-        self.along = along
-        self.k = k
+    ``pen`` is the pen position, ``outward`` points away from the segment on
+    the pen's side and ``along`` runs parallel to the segment, both in the
+    view plane; ``k`` is the icon scale at the pen. ``pen`` is ``None`` when
+    no part of the segment is on screen."""
+
+    def __init__(self):
+        self.pen: Vector | None = None
+        self.actions: Vector | None = None
+        self.outward = Vector((1.0, 0.0, 0.0))
+        self.along = Vector((0.0, 0.0, 1.0))
+        self.k = 1.0
+        self.ports: dict[str, Vector] = {}
 
     def row_matrix(self) -> Matrix:
         """Frame for ``icon_matrix``: local X = outward (the edit row grows
@@ -2448,7 +2465,7 @@ class SegmentIconLayout:
         z = self.along
         y = z.cross(x)
         m = Matrix((x, y, z)).transposed().to_4x4()
-        m.translation = self.origin
+        m.translation = self.pen
         return m
 
 
@@ -2479,52 +2496,140 @@ def segment_half_width(obj: bpy.types.Object, direction: Vector) -> float:
     return half * (mw3 @ local).length
 
 
+_segment_layout_cache: dict = {}
+
+
 def segment_icon_layout(context: bpy.types.Context, obj: bpy.types.Object) -> SegmentIconLayout | None:
-    """Layout frame for the pen / action rows of a flow segment in
-    screen-size mode, or ``None`` when no part of the axis is on screen."""
+    """Layout for a single selected flow segment in screen-size mode, or
+    ``None`` without a 3D view region. Cached per view / object / cursor
+    state, since both gizmo groups ask for it every redraw."""
     region = context.region
     rv3d = context.region_data
     if obj is None or region is None or rv3d is None or region.type != "WINDOW":
         return None
+    unit_px = gizmo.icon_unit_pixels(context)
+    key = (
+        region.as_pointer() if hasattr(region, "as_pointer") else id(region),
+        obj.name,
+        tuple(tuple(r) for r in obj.matrix_world),
+        tuple(tuple(r) for r in rv3d.perspective_matrix),
+        region.width,
+        region.height,
+        tuple(context.scene.cursor.location),
+        unit_px,
+    )
+    cached = _segment_layout_cache.get("key")
+    if cached == key:
+        return _segment_layout_cache["layout"]
+    layout = _compute_segment_icon_layout(context, obj, unit_px)
+    _segment_layout_cache["key"] = key
+    _segment_layout_cache["layout"] = layout
+    return layout
+
+
+def _compute_segment_icon_layout(context, obj, unit_px: float) -> SegmentIconLayout:
+    region = context.region
+    rv3d = context.region_data
     mw = obj.matrix_world
     z0, z1 = _segment_axis_range(obj)
-    border = gizmo.icon_unit_pixels(context) * SEGMENT_ANCHOR_BORDER
     width, height = region.width, region.height
+    layout = SegmentIconLayout()
 
+    def to_px(world: Vector):
+        return location_3d_to_region_2d(region, rv3d, world)
+
+    billboard_rot = gizmo.get_billboard_rotation(context)
+    view_dir = (billboard_rot @ Vector((0.0, 0.0, 1.0))).normalized()
+    axis_world = (mw.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+    split_side = segment_split_side(billboard_rot, axis_world)
+    along = axis_world - view_dir * axis_world.dot(view_dir)
+    if along.length < 1e-4:
+        along = view_dir.cross(split_side)
+    along.normalize()
+    if along.dot(billboard_rot @ Vector((0.0, 1.0, 0.0))) < 0.0:
+        along = -along
+    layout.along = along
+
+    # Occupied spots: (screen position, radius in px).
+    occupied: list[tuple[Vector, float]] = []
+
+    def is_free(world: Vector, radius_units: float) -> bool:
+        p = to_px(world)
+        if p is None:
+            return False
+        r = radius_units * unit_px
+        return all((p - q).length >= r + qr + SEGMENT_ICON_MARGIN * unit_px for q, qr in occupied)
+
+    def occupy(world: Vector, radius_units: float) -> None:
+        p = to_px(world)
+        if p is not None:
+            occupied.append((p, radius_units * unit_px))
+
+    # Cursor icons (fixed): extend at the cursor projection on the axis,
+    # split stacked beside it while the cursor is inside the segment.
+    cursor_local = mw.inverted() @ context.scene.cursor.location
+    cursor_world = mw @ Vector((0.0, 0.0, cursor_local.z))
+    k_cursor = gizmo.icon_view_scale(context, cursor_world)
+    occupy(cursor_world, SEGMENT_RADIUS_CURSOR)
+    if z0 + 0.01 < cursor_local.z < z1 - 0.01:
+        occupy(cursor_world + split_side * (SEGMENT_CURSOR_STACK * k_cursor), SEGMENT_RADIUS_CURSOR)
+
+    # Port icons: past the end, else beside it (pen side first), else further out.
+    for kind, z, sign in (("START", z0, -1.0), ("END", z1, 1.0)):
+        end = mw @ Vector((0.0, 0.0, z))
+        k = gizmo.icon_view_scale(context, end)
+        out = axis_world * sign
+        out = out - view_dir * out.dot(view_dir)
+        out = out.normalized() if out.length > 1e-6 else Vector((0.0, 0.0, 0.0))
+        candidates = [end + out * (SEGMENT_PORT_ICON_PUSH * k)]
+        for side in (-split_side, split_side):
+            candidates.append(end + side * (segment_half_width(obj, side) + SEGMENT_PORT_SIDE_GAP * k))
+        candidates.append(end + out * (3.0 * SEGMENT_PORT_ICON_PUSH * k))
+        chosen = next((c for c in candidates if is_free(c, SEGMENT_RADIUS_PORT)), candidates[0])
+        layout.ports[kind] = chosen
+        occupy(chosen, SEGMENT_RADIUS_PORT)
+
+    # Pen row: first free spot beside the visible part of the segment.
+    border = unit_px * SEGMENT_ANCHOR_BORDER
     samples = []
     n = SEGMENT_ANCHOR_SAMPLES if z1 - z0 > 1e-9 else 1
     for i in range(n):
         t = i / (n - 1) if n > 1 else 0.5
         world = mw @ Vector((0.0, 0.0, z0 + (z1 - z0) * t))
-        p = location_3d_to_region_2d(region, rv3d, world)
+        p = to_px(world)
         if p is not None and border <= p.x <= width - border and border <= p.y <= height - border:
             samples.append((world, p))
     if not samples:
-        return None
-    # Middle of the visible part measured on screen, not along the axis:
-    # under perspective the far half of a long run is squeezed together.
+        return layout
+    # Positions along the visible part measured on screen, not along the
+    # axis: under perspective the far half of a long run is squeezed.
     run_px = [0.0]
     for a, b in zip(samples, samples[1:]):
         run_px.append(run_px[-1] + (b[1] - a[1]).length)
-    half = run_px[-1] / 2.0
-    anchor = min(zip(samples, run_px), key=lambda sd: abs(sd[1] - half))[0][0]
+    total = run_px[-1]
 
-    billboard_rot = gizmo.get_billboard_rotation(context)
-    view_dir = (billboard_rot @ Vector((0.0, 0.0, 1.0))).normalized()
-    axis_world = (mw.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
-    outward = -segment_split_side(billboard_rot, axis_world)
-    along = axis_world - view_dir * axis_world.dot(view_dir)
-    if along.length < 1e-4:
-        along = view_dir.cross(outward)
-    along.normalize()
-    if along.dot(billboard_rot @ Vector((0.0, 1.0, 0.0))) < 0.0:
-        along = -along
+    def sample_at(fraction: float) -> Vector:
+        target = total * fraction
+        return min(zip(samples, run_px), key=lambda sd: abs(sd[1] - target))[0][0]
 
-    half_width = segment_half_width(obj, outward)
+    def options():
+        for gap in SEGMENT_ROW_GAP_STEPS:
+            for fraction in SEGMENT_PEN_FRACTIONS:
+                anchor = sample_at(fraction)
+                k = gizmo.icon_view_scale(context, anchor)
+                for side in (-split_side, split_side):
+                    pen = anchor + side * (segment_half_width(obj, side) + SEGMENT_ROW_GAP * gap * k)
+                    yield pen, pen - along * (SEGMENT_ACTIONS_STEP * k), side, k
 
-    k = gizmo.icon_view_scale(context, anchor)
-    origin = anchor + outward * (half_width + SEGMENT_ROW_GAP * k)
-    return SegmentIconLayout(origin, outward, along, k)
+    first = None
+    for option in options():
+        if first is None:
+            first = option
+        if is_free(option[0], SEGMENT_RADIUS_PEN) and is_free(option[1], SEGMENT_RADIUS_ACTION):
+            first = option
+            break
+    layout.pen, layout.actions, layout.outward, layout.k = first
+    return layout
 
 
 class _MEPSegmentEditionMixin:
@@ -2559,7 +2664,7 @@ class _MEPSegmentEditionMixin:
     def update_editing_gizmos(self, context, mw, props):
         if gizmo.is_icon_screen_mode():
             layout = segment_icon_layout(context, context.active_object)
-            if layout is not None:
+            if layout is not None and layout.pen is not None:
                 billboard_rot = self._frame_billboard_rot or gizmo.get_billboard_rotation(context)
                 row_mw = layout.row_matrix()
                 self.begin_icon_row(context, row_mw, Vector((self.ICON_VALIDATE_X, 0.0, 0.0)))
@@ -2942,20 +3047,11 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
         # Screen-size mode on a single flow segment: the action row sits left
         # of the pen row on the shared anchor, port icons are pushed out past
         # the segment ends so they clear the cursor icons.
-        screen_row = None
-        port_push = None
+        # Screen-size mode on a single flow segment: positions come from the
+        # shared segment layout (see SegmentIconLayout).
+        seg_layout = None
         if gizmo.is_icon_screen_mode() and _selection_size() == 1 and _active_is_flow_segment(obj):
-            layout = segment_icon_layout(context, obj)
-            if layout is not None:
-                screen_row = (layout.origin, -layout.along, layout.k)
-            port_push = (billboard_rot @ Vector((0.0, 0.0, 1.0))).normalized()
-            seg_axis = (obj.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
-            port_side = -segment_split_side(billboard_rot, seg_axis)
-            port_side_offset = segment_half_width(obj, port_side)
-            cursor_local = obj.matrix_world.inverted() @ context.scene.cursor.location
-            cursor_px = location_3d_to_region_2d(
-                context.region, context.region_data, obj.matrix_world @ Vector((0.0, 0.0, cursor_local.z))
-            ) if context.region is not None and context.region_data is not None else None
+            seg_layout = segment_icon_layout(context, obj)
 
         row_index = 0
         for config in self.action_configs:
@@ -2993,24 +3089,8 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
                     segment_endpoints = tool.Model.get_flow_segment_axis(obj)
                 start_world, end_world = segment_endpoints
                 anchor = start_world if endpoint_kind == "START" else end_world
-                if port_push is not None:
-                    outward = (start_world - end_world) if endpoint_kind == "START" else (end_world - start_world)
-                    outward = outward - port_push * outward.dot(port_push)
-                    port_k = gizmo.icon_view_scale(context, anchor)
-                    pushed = anchor
-                    if outward.length > 1e-9:
-                        pushed = anchor + outward.normalized() * (SEGMENT_PORT_ICON_PUSH * port_k)
-                    # Cursor at (or just past) this end: the extend icon sits
-                    # there, so put the port icon beside the end instead.
-                    pushed_px = location_3d_to_region_2d(context.region, context.region_data, pushed)
-                    if (
-                        cursor_px is not None
-                        and pushed_px is not None
-                        and (pushed_px - cursor_px).length
-                        < gizmo.icon_unit_pixels(context) * SEGMENT_PORT_CURSOR_CLEARANCE
-                    ):
-                        pushed = anchor + port_side * (port_side_offset + SEGMENT_PORT_SIDE_GAP * port_k)
-                    anchor = pushed
+                if seg_layout is not None and endpoint_kind in seg_layout.ports:
+                    anchor = seg_layout.ports[endpoint_kind]
                 gz.matrix_basis = gizmo.billboarded_at(
                     anchor, billboard_rot, scale=scale * gizmo.icon_view_scale(context, anchor)
                 )
@@ -3048,12 +3128,9 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
                 gz.matrix_basis = gizmo.billboarded_at(
                     bend_anchor, billboard_rot, scale=scale * gizmo.icon_view_scale(context, bend_anchor)
                 )
-            elif screen_row is not None:
-                row_origin, step_dir, seg_k = screen_row
-                step = SEGMENT_ACTIONS_STEP + row_index * self.ICON_SPACING_X
-                gz.matrix_basis = gizmo.billboarded_at(
-                    row_origin + step_dir * (step * seg_k), billboard_rot, scale=scale * seg_k
-                )
+            elif seg_layout is not None and seg_layout.actions is not None:
+                pos = seg_layout.actions - seg_layout.along * (row_index * self.ICON_SPACING_X * seg_layout.k)
+                gz.matrix_basis = gizmo.billboarded_at(pos, billboard_rot, scale=scale * seg_layout.k)
                 row_index += 1
             else:
                 local_pos = Vector((row_index * self.ICON_SPACING_X * row_k, 0.0, z_anchor))

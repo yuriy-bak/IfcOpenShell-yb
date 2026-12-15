@@ -60,6 +60,8 @@ GLYPH_SCALE = 0.5  # icon tris span about +-0.4, so ~0.4 unit wide
 SLOT_WIDTH = 0.6
 GROUP_GAP = 0.3
 ROW_CLEARANCE = 0.55  # icon centre above / below the selection outline
+TOP_CLEARANCE = 0.75  # icon centre below the top of the viewport (Viewport Top)
+GLYPH_EXTENT = 0.8  # glyphs are normalised to this width / height (local units)
 BORDER = 0.4  # keep icon centres this far inside the region
 LEADER_RING = 0.12  # ring radius at the action place
 
@@ -349,7 +351,7 @@ def _collect(group, context) -> None:
                 for gz, anchor in zip(entry.members, entry.anchors):
                     px = pixel_size(context, anchor)
                     if px is not None:
-                        _place(gz, Matrix.Translation(anchor) @ rot @ Matrix.Scale(GLYPH_SCALE * upx * px, 4), anchor)
+                        _place(gz, glyph_matrix(anchor, rot, GLYPH_SCALE * upx * px, type(gz)), anchor)
             else:
                 # Collapsed: shrink in place (hidden icons may never be re-shown
                 # by groups that only toggle ``hide`` on state changes).
@@ -358,12 +360,16 @@ def _collect(group, context) -> None:
             continue
         slot = st.slots.get(entry.key)
         if slot is None:
-            continue  # new icon: stays at its anchor until the next frame lays it out
+            # New icon: hidden (shrunk in place) until the next frame lays it
+            # out, so it never flashes at its on-element position.
+            gz = entry.members[0]
+            _place(gz, Matrix.Translation(entry.anchors[0]) @ Matrix.Scale(1e-6, 4), entry.anchors[0])
+            continue
         world, scale = slot_world(context, slot)
         if world is None:
             continue
         gz = entry.members[0]
-        _place(gz, Matrix.Translation(world) @ rot @ Matrix.Scale(scale, 4), entry.anchors[0])
+        _place(gz, glyph_matrix(world, rot, scale, type(gz)), entry.anchors[0])
 
 
 # Gizmo -> (matrix we set, its anchor). A group that does not rewrite an
@@ -389,6 +395,34 @@ def _anchor(gz) -> Vector:
 def _place(gz, matrix: Matrix, anchor: Vector) -> None:
     gz.matrix_basis = matrix
     _placed[_gizmo_id(gz)] = (gz.matrix_basis.copy(), anchor.copy())
+
+
+_glyph_fit: dict[type, tuple[float, float, float]] = {}
+
+
+def glyph_fit(icon_cls: type) -> tuple[float, float, float]:
+    """(scale factor, centre x, centre y) that make a glyph ``GLYPH_EXTENT``
+    wide or tall and centre it on its slot: glyphs are authored at different
+    sizes and around different origins (the padlock sits above its origin)."""
+    fit = _glyph_fit.get(icon_cls)
+    if fit is None:
+        tris = getattr(icon_cls, "tris", None) or ()
+        if tris:
+            xs = [v[0] for v in tris]
+            ys = [v[1] for v in tris]
+            extent = max(max(xs) - min(xs), max(ys) - min(ys), 1e-6)
+            factor = min(max(GLYPH_EXTENT / extent, 0.5), 2.0)
+            fit = (factor, (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0)
+        else:
+            fit = (1.0, 0.0, 0.0)
+        _glyph_fit[icon_cls] = fit
+    return fit
+
+
+def glyph_matrix(world: Vector, rot: Matrix, scale: float, icon_cls: type) -> Matrix:
+    factor, cx, cy = glyph_fit(icon_cls)
+    s = scale * factor
+    return Matrix.Translation(world) @ rot @ Matrix.Scale(s, 4) @ Matrix.Translation((-cx, -cy, 0.0))
 
 
 def slot_world(context, slot: tuple[float, float]) -> tuple[Vector | None, float]:
@@ -423,7 +457,7 @@ def _layout(context, entries: list[Entry]) -> dict[tuple, tuple[float, float]]:
     position = getattr(prefs, "toolbar_position", "SELECTION") if prefs else "SELECTION"
 
     cx = region.width / 2.0
-    y = top - ROW_CLEARANCE * upx
+    y = top - TOP_CLEARANCE * upx
     if position == "SELECTION":
         points = [p for p in _selection_points(context) if 0 <= p.x <= region.width and 0 <= p.y <= region.height]
         if points:
@@ -440,8 +474,8 @@ def _layout(context, entries: list[Entry]) -> dict[tuple, tuple[float, float]]:
             elif below >= margin:
                 y = below
             else:
-                y = top - ROW_CLEARANCE * upx
-    y = min(max(y, margin), top - margin)
+                y = top - TOP_CLEARANCE * upx
+    y = min(max(y, margin), top - TOP_CLEARANCE * upx)
     x0 = cx - width / 2.0
     return {e.key: (x0 + dx, y) for e, dx in zip(entries, xs)}
 
@@ -669,7 +703,7 @@ class GizmoIconToolbar(bpy.types.GizmoGroup):
             gz.hide = False
             _proxy_icon_cls[gz.as_pointer()] = entry.icon_cls
             self.proxy_props[i].key = repr(entry.key)
-            gz.matrix_basis = Matrix.Translation(world) @ rot @ Matrix.Scale(scale, 4)
+            gz.matrix_basis = glyph_matrix(world, rot, scale, entry.icon_cls)
             if gz.is_highlight:
                 hovered.append(entry)
         _hovered_proxies = hovered

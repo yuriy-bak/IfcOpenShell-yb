@@ -57,13 +57,16 @@ import bonsai.tool as tool
 
 # Sizes in toolbar units: 1 unit = Viewport > Gizmo Size px * UI scale * Toolbar Scale.
 GLYPH_SCALE = 0.5  # icon tris span about +-0.4, so ~0.4 unit wide
-SLOT_WIDTH = 0.6
+SLOT_WIDTH = 0.7
 GROUP_GAP = 0.3
 ROW_CLEARANCE = 0.55  # icon centre above / below the selection outline
 TOP_CLEARANCE = 0.55  # icon centre below the top of the viewport (Viewport Top)
 GLYPH_EXTENT = 0.8  # glyphs are normalised to this width / height (local units)
 BORDER = 0.4  # keep icon centres this far inside the region
 LEADER_RING = 0.12  # ring radius at the action place
+BACKDROP_HEIGHT = 0.75  # dark rounded strip behind the row, for contrast
+BACKDROP_PAD = 0.4  # strip extends this far past the first / last icon centre
+BACKDROP_ALPHA = 0.45
 
 # Gizmo groups declare an order (lower first); the parametric edit row leads.
 DEFAULT_ORDER = 50
@@ -187,6 +190,49 @@ def _top_limit(context: bpy.types.Context) -> float:
             if region.y <= r.y < region.y + region.height:
                 top = min(top, float(r.y - region.y))
     return top
+
+
+def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, float] | None:
+    """Approximate (x0, y0, x1, y1) of the viewport text info (view name,
+    object name, statistics) drawn in the top-left corner."""
+    space = getattr(context, "space_data", None)
+    overlay = getattr(space, "overlay", None)
+    if overlay is None:
+        return None
+    if not (getattr(overlay, "show_overlays", True) and (overlay.show_text or overlay.show_stats)):
+        return None
+    region = context.region
+    ui = context.preferences.view.ui_scale or 1.0
+    line_h = 20.0 * ui  # U.widget_unit
+    left = 0.0
+    area = getattr(context, "area", None)
+    if area is not None:
+        for r in area.regions:
+            if r.type == "TOOLS" and r.width > 1 and region.x <= r.x < region.x + region.width / 2:
+                left = max(left, float(r.x + r.width - region.x))
+    left += 10.0 * ui
+    lines = []
+    if overlay.show_text:
+        obj = getattr(context, "active_object", None)
+        lines.append("User Orthographic Meters")
+        try:
+            coll = context.view_layer.active_layer_collection.name
+        except AttributeError:
+            coll = ""
+        lines.append(f"({context.scene.frame_current}) {coll} | {obj.name if obj else ''}")
+    n_lines = len(lines) + (9 if overlay.show_stats else 0)
+    width = 0.0
+    try:
+        import blf
+
+        blf.size(0, 11.0 * ui)
+        width = max((blf.dimensions(0, t)[0] for t in lines), default=0.0)
+    except Exception:
+        width = max((len(t) for t in lines), default=0) * 7.0 * ui
+    if overlay.show_stats:
+        width = max(width, 180.0 * ui)
+    top = _top_limit(context)
+    return (left - 5.0 * ui, top - n_lines * line_h - 0.5 * line_h, left + width * 1.1 + 5.0 * ui, top)
 
 
 def _selection_points(context: bpy.types.Context) -> list[Vector]:
@@ -504,11 +550,63 @@ def _layout(context, entries: list[Entry]) -> dict[tuple, tuple[float, float]]:
             else:
                 y = top - TOP_CLEARANCE * upx
     y = min(max(y, margin), top - TOP_CLEARANCE * upx)
+    # Keep clear of the text info in the top-left corner: move right past it,
+    # or below it when the row does not fit beside it.
+    text = _text_info_rect(context)
+    if text is not None:
+        half_w = width / 2.0 + BACKDROP_PAD * upx
+        half_h = BACKDROP_HEIGHT * upx / 2.0
+        if cx - half_w < text[2] and y + half_h > text[1]:
+            shifted = text[2] + half_w
+            if shifted + half_w <= region.width - margin * 0.5:
+                cx = max(cx, shifted)
+            else:
+                y = min(y, text[1] - half_h)
     x0 = cx - width / 2.0
     return {e.key: (x0 + dx, y) for e, dx in zip(entries, xs)}
 
 
 # --- hover leaders -----------------------------------------------------------------
+
+
+def _draw_backdrop(context, st: ToolbarState) -> None:
+    """Dark rounded strip behind the row so the white glyphs read over any
+    model or background. Drawn in the view at the toolbar depth, before the
+    gizmos, so the icons stay on top."""
+    slots = [st.slots[e.key] for e in st.entries if e.key in st.slots]
+    if not slots:
+        return
+    upx = unit_px(context)
+    ref = _depth_reference(context)
+    xs = [x for x, _ in slots]
+    y = slots[0][1]
+    x0 = min(xs) - BACKDROP_PAD * upx
+    x1 = max(xs) + BACKDROP_PAD * upx
+    h = BACKDROP_HEIGHT * upx / 2.0
+    rad = min(h, (x1 - x0) / 2.0)
+    pts2d = []
+    for cxy, a0 in (((x1 - rad, y + h - rad), 0.0), ((x0 + rad, y + h - rad), 90.0), ((x0 + rad, y - h + rad), 180.0), ((x1 - rad, y - h + rad), 270.0)):
+        for i in range(7):
+            a = math.radians(a0 + 15.0 * i)
+            pts2d.append((cxy[0] + rad * math.cos(a), cxy[1] + rad * math.sin(a)))
+    centre = unproject(context, ((x0 + x1) / 2.0, y), ref)
+    if centre is None:
+        return
+    pts = [unproject(context, p, ref) for p in pts2d]
+    if any(p is None for p in pts):
+        return
+    tris = []
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        tris.extend((tuple(centre), tuple(a), tuple(b)))
+    shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+    batch = batch_for_shader(shader, "TRIS", {"pos": tris})
+    old_depth = gpu.state.depth_test_get()
+    gpu.state.depth_test_set("NONE")
+    gpu.state.blend_set("ALPHA")
+    shader.uniform_float("color", (0.0, 0.0, 0.0, BACKDROP_ALPHA))
+    batch.draw(shader)
+    gpu.state.depth_test_set(old_depth)
+    gpu.state.blend_set("NONE")
 
 
 def _ring(center: Vector, rot: Matrix, radius: float, segments: int = 24) -> list[Vector]:
@@ -597,6 +695,10 @@ def _on_post_view() -> None:
         _expanded["token"] = None
     if st.finalize(context):
         bpy.app.timers.register(_redraw_views, first_interval=0.0)
+    try:
+        _draw_backdrop(context, st)
+    except Exception:
+        pass
     try:
         _draw_leaders(context, st)
     except Exception:

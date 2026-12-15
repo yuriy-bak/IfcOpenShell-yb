@@ -1797,6 +1797,22 @@ def icon_view_scale(context: bpy.types.Context | None, world_pos: Vector) -> flo
     return pixel * gizmo_px * gizmo_prefs.icon_screen_scale
 
 
+def is_icon_screen_mode() -> bool:
+    """True when Preferences > Gizmos > Icon Size is "Screen"."""
+    gizmo_prefs = getattr(tool.Blender.get_addon_preferences(), "gizmos", None)
+    return getattr(gizmo_prefs, "icon_size_mode", ICON_SIZE_MODE_WORLD) == ICON_SIZE_MODE_SCREEN
+
+
+def icon_unit_pixels(context: bpy.types.Context | None = None) -> float:
+    """On-screen pixels of one authored icon unit in "Screen" mode."""
+    if context is None:
+        context = bpy.context
+    gizmo_prefs = getattr(tool.Blender.get_addon_preferences(), "gizmos", None)
+    blender_prefs = context.preferences
+    gizmo_px = blender_prefs.view.gizmo_size * getattr(blender_prefs.system, "ui_scale", 1.0)
+    return gizmo_px * getattr(gizmo_prefs, "icon_screen_scale", 1.0)
+
+
 def billboarded_along_axis(
     world_pos: Vector,
     billboard_rot: Matrix,

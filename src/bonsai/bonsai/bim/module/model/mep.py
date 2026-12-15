@@ -2490,7 +2490,53 @@ class _MEPSegmentEditionMixin:
                     split_gz.matrix_basis = gizmo.billboarded_at(
                         projected_world + perp_axis * self.CURSOR_STACK_OFFSET, billboard_rot
                     )
-                    gizmo.toolbar_target(split_gz, projected_world)
+                    gizmo.toolbar_target(
+                        split_gz, projected_world, outline=_cut_outline(obj, mw, cursor_local.z), trim=True
+                    )
+
+
+_round_profile_cache: dict[int, bool] = {}
+
+
+def _is_round_profile(obj) -> bool:
+    """True when the segment's IFC profile is a circle (pipes, round ducts)."""
+    element = tool.Ifc.get_entity(obj)
+    if element is None:
+        return False
+    cached = _round_profile_cache.get(element.id())
+    if cached is not None:
+        return cached
+    is_round = False
+    try:
+        material = ifcopenshell.util.element.get_material(element, should_skip_usage=True)
+        if material and material.is_a("IfcMaterialProfileSet") and material.MaterialProfiles:
+            profile = material.MaterialProfiles[0].Profile
+            is_round = profile is not None and profile.is_a() in {"IfcCircleProfileDef", "IfcCircleHollowProfileDef"}
+    except Exception:
+        is_round = False
+    if len(_round_profile_cache) > 2048:
+        _round_profile_cache.clear()
+    _round_profile_cache[element.id()] = is_round
+    return is_round
+
+
+def _cut_outline(obj, mw: Matrix, z: float, margin: float = 1.15) -> list[Vector] | None:
+    """Closed outline of the segment's section at local ``z``, a little
+    larger than the section, for the toolbar's split preview."""
+    if obj is None or not obj.bound_box:
+        return None
+    xs = [c[0] for c in obj.bound_box]
+    ys = [c[1] for c in obj.bound_box]
+    cx, cy = (min(xs) + max(xs)) / 2.0, (min(ys) + max(ys)) / 2.0
+    hx, hy = (max(xs) - min(xs)) / 2.0 * margin, (max(ys) - min(ys)) / 2.0 * margin
+    if hx <= 0.0 or hy <= 0.0:
+        return None
+    if _is_round_profile(obj):
+        r = max(hx, hy)
+        local = [Vector((cx + r * cos(2 * pi * i / 32), cy + r * sin(2 * pi * i / 32), z)) for i in range(32)]
+    else:
+        local = [Vector((cx + sx * hx, cy + sy * hy, z)) for sx, sy in ((1, 1), (-1, 1), (-1, -1), (1, -1))]
+    return [mw @ v for v in local]
 
 
 # Dimension config shared between pipe and duct segments. ``matrix_position``

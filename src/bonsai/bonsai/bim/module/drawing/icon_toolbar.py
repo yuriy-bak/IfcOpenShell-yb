@@ -482,23 +482,32 @@ def _anchor(gz) -> Vector:
 NO_LEADER = object()
 _targets: dict[int, Any] = {}
 _spans: dict[int, tuple[Vector, Vector, bool]] = {}
+_outlines: dict[int, tuple[list[Vector], bool]] = {}
 TRIM_COLOR = (0.9, 0.2, 0.2, 1.0)
 # Icons that act on the whole element: no leader unless a group says otherwise.
 NO_LEADER_TYPES = {"VIEW3D_GT_pen", "VIEW3D_GT_validate", "VIEW3D_GT_cancel", "VIEW3D_GT_array_all", "VIEW3D_GT_cycle"}
 
 
-def set_target(gz, point: Optional[Vector], span_from: Optional[Vector] = None, trim: bool = False) -> None:
+def set_target(
+    gz, point: Optional[Vector], span_from: Optional[Vector] = None, trim: bool = False, outline=None
+) -> None:
     """``span_from``: also highlight the stretch from there to ``point`` on
-    hover, red when it is cut off (``trim``), in the hover colour when it grows."""
+    hover, red when it is cut off (``trim``), in the hover colour when it grows.
+    ``outline``: closed loop drawn on hover (e.g. the section at a cut)."""
     if len(_targets) > 4096:
         _targets.clear()
         _spans.clear()
+        _outlines.clear()
     pid = _gizmo_id(gz)
     _targets[pid] = NO_LEADER if point is None else point.copy()
     if span_from is None or point is None:
         _spans.pop(pid, None)
     else:
         _spans[pid] = (span_from.copy(), point.copy(), trim)
+    if not outline or point is None:
+        _outlines.pop(pid, None)
+    else:
+        _outlines[pid] = ([v.copy() for v in outline], trim)
 
 
 def _leader_target(gz, anchor: Vector) -> Optional[Vector]:
@@ -708,6 +717,12 @@ def _draw_leaders(context, st: ToolbarState) -> None:
             span = _spans.get(_gizmo_id(gz))
             if span is not None and (span[0] - span[1]).length > 1e-6:
                 (trim_lines if span[2] else grow_lines).extend((span[0], span[1]))
+            loop = _outlines.get(_gizmo_id(gz))
+            if loop is not None and len(loop[0]) > 1:
+                pts = loop[0]
+                (trim_lines if loop[1] else grow_lines).extend(
+                    v for a, b in zip(pts, pts[1:] + pts[:1]) for v in (a, b)
+                )
     if not lines and not trim_lines and not grow_lines:
         return
     shader = gpu.shader.from_builtin("POLYLINE_UNIFORM_COLOR")
@@ -782,6 +797,7 @@ def uninstall() -> None:
     _placed.clear()
     _targets.clear()
     _spans.clear()
+    _outlines.clear()
 
 
 # --- merged buttons -----------------------------------------------------------------

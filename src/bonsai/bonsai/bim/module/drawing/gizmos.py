@@ -1827,6 +1827,14 @@ def toolbar_collect(group, context: bpy.types.Context) -> None:
     icon_toolbar.collect(group, context)
 
 
+def toolbar_target(gz, point) -> None:
+    """Tell the icon toolbar where ``gz`` acts (hover leader); ``None`` = no
+    leader (the icon acts on the whole element)."""
+    from bonsai.bim.module.drawing import icon_toolbar
+
+    icon_toolbar.set_target(gz, point)
+
+
 def setup_icon_gizmo(
     gizmo_group: bpy.types.GizmoGroup,
     gizmo_type: str,
@@ -5989,6 +5997,7 @@ class BaseParametricGizmoGroup:
         if gz := self.get_gizmo_if_visible(gizmo_name):
             world_pos = mw @ Vector((x, y, z))
             gz.matrix_basis = billboarded_at(world_pos, billboard_rot, scale)
+            toolbar_target(gz, None)
 
     def set_icon_gizmo_pair_position(
         self,
@@ -6011,6 +6020,8 @@ class BaseParametricGizmoGroup:
         matrix = billboarded_at(world_pos, billboard_rot, scale)
         open_gz.matrix_basis = matrix
         closed_gz.matrix_basis = matrix
+        toolbar_target(open_gz, None)
+        toolbar_target(closed_gz, None)
 
     def set_dimension_gizmo_position(
         self,

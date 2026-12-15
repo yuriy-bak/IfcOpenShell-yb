@@ -2485,6 +2485,7 @@ class _MEPSegmentEditionMixin:
                     split_gz.matrix_basis = gizmo.billboarded_at(
                         projected_world + perp_axis * self.CURSOR_STACK_OFFSET, billboard_rot
                     )
+                    gizmo.toolbar_target(split_gz, projected_world)
 
 
 # Dimension config shared between pipe and duct segments. ``matrix_position``

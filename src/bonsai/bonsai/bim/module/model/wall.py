@@ -2395,6 +2395,7 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
                 gz.hide = self.is_gizmo_hidden_by_modal(gz)
                 world_pos = base_world + self._stack_offset(index, screen_up, clearance)
                 gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot)
+                gizmo.toolbar_target(gz, mw @ Vector((cursor_local.x, 0.0, _local_z)))
                 _apply_wall_extend_flips(gz, self, world_pos, mw, cursor_local, props, billboard_rot)
         else:
             # World-Z stacking carries each icon's semantic Z (extend-X at
@@ -2410,6 +2411,7 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
                     index, screen_up, no_clearance
                 )
                 gz.matrix_basis = gizmo.billboarded_at(world_pos, billboard_rot)
+                gizmo.toolbar_target(gz, mw @ Vector((cursor_local.x, 0.0, local_z)))
                 _apply_wall_extend_flips(gz, self, world_pos, mw, cursor_local, props, billboard_rot)
 
         if perp_params is not None:
@@ -2427,6 +2429,7 @@ class GizmoWallEdition(bpy.types.GizmoGroup, gizmo.BaseParametricGizmoGroup):
             screen_dir = billboard_rot.transposed() @ perp_world_dir
             angle = math.atan2(screen_dir.y, screen_dir.x)
             gz.matrix_basis = gizmo.billboarded_at(perp_world, billboard_rot) @ Matrix.Rotation(angle, 4, "Z")
+            gizmo.toolbar_target(gz, perp_base)
 
     # Map ``props.desired_offset_baseline`` (storage form) to the slot variant
     # name. Centralised here so the variant strings stay aligned with the slot

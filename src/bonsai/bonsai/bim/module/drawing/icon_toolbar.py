@@ -45,7 +45,7 @@ direct-manipulation gizmos stay on the model."""
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Optional
 
 import bpy
 import gpu
@@ -60,7 +60,7 @@ GLYPH_SCALE = 0.5  # icon tris span about +-0.4, so ~0.4 unit wide
 SLOT_WIDTH = 0.6
 GROUP_GAP = 0.3
 ROW_CLEARANCE = 0.55  # icon centre above / below the selection outline
-TOP_CLEARANCE = 0.75  # icon centre below the top of the viewport (Viewport Top)
+TOP_CLEARANCE = 0.55  # icon centre below the top of the viewport (Viewport Top)
 GLYPH_EXTENT = 0.8  # glyphs are normalised to this width / height (local units)
 BORDER = 0.4  # keep icon centres this far inside the region
 LEADER_RING = 0.12  # ring radius at the action place
@@ -392,6 +392,34 @@ def _anchor(gz) -> Vector:
     return gz.matrix_basis.translation.copy()
 
 
+# Gizmo -> where its action happens, for the hover leader. Groups set it when
+# the icon sits off the action point (stacked cursor icons); ``NO_LEADER``
+# for icons that act on the whole element (edit row). Unset: the icon's own
+# on-element position.
+NO_LEADER = object()
+_targets: dict[int, Any] = {}
+# Icons that act on the whole element: no leader unless a group says otherwise.
+NO_LEADER_TYPES = {"VIEW3D_GT_pen", "VIEW3D_GT_validate", "VIEW3D_GT_cancel", "VIEW3D_GT_array_all", "VIEW3D_GT_cycle"}
+
+
+def set_target(gz, point: Optional[Vector]) -> None:
+    if len(_targets) > 4096:
+        _targets.clear()
+    _targets[_gizmo_id(gz)] = NO_LEADER if point is None else point.copy()
+
+
+def _leader_target(gz, anchor: Vector) -> Optional[Vector]:
+    try:
+        target = _targets.get(_gizmo_id(gz))
+    except ReferenceError:
+        return None
+    if target is NO_LEADER:
+        return None
+    if target is None and getattr(type(gz), "bl_idname", "") in NO_LEADER_TYPES:
+        return None
+    return anchor if target is None else target
+
+
 def _place(gz, matrix: Matrix, anchor: Vector) -> None:
     gz.matrix_basis = matrix
     _placed[_gizmo_id(gz)] = (gz.matrix_basis.copy(), anchor.copy())
@@ -512,7 +540,10 @@ def _draw_leaders(context, st: ToolbarState) -> None:
     for e in hovered:
         slot = st.slots.get(e.key)
         start = slot_world(context, slot)[0] if slot is not None else None
-        for anchor in e.anchors:
+        for gz, anchor in zip(e.members, e.anchors):
+            anchor = _leader_target(gz, anchor)
+            if anchor is None:
+                continue
             px = pixel_size(context, anchor)
             if px is None:
                 continue
@@ -585,6 +616,7 @@ def uninstall() -> None:
         _handler = None
     _states.clear()
     _placed.clear()
+    _targets.clear()
 
 
 # --- merged buttons -----------------------------------------------------------------

@@ -2420,9 +2420,11 @@ class SplitDuctSegmentAtCursor(bpy.types.Operator, tool.Ifc.Operator):
 SEGMENT_ANCHOR_SAMPLES = 33
 # Distances in icon units (1 unit = Viewport > Gizmo Size pixels).
 SEGMENT_ANCHOR_BORDER = 0.8  # keep the anchor this far inside the region
-SEGMENT_ROW_GAP = 0.55  # pen from the segment outline, sideways on screen
+SEGMENT_ROW_GAP = 0.35  # pen centre from the segment outline, sideways on screen
 SEGMENT_ACTIONS_STEP = 0.5  # action row (select path, ...) next to the pen, along the segment
 SEGMENT_PORT_ICON_PUSH = 0.35  # port icons pushed out past the segment ends
+SEGMENT_PORT_CURSOR_CLEARANCE = 0.7  # port icon moves beside the end when the cursor icons are closer
+SEGMENT_PORT_SIDE_GAP = 0.45  # port icon beside the end: clear of the extend arrow
 
 
 class SegmentIconLayout:
@@ -2463,6 +2465,18 @@ def segment_split_side(billboard_rot: Matrix, axis_world: Vector) -> Vector:
     if perp.length < 1e-4:
         return (billboard_rot @ Vector((0.0, 1.0, 0.0))).normalized()
     return perp.normalized()
+
+
+def segment_half_width(obj: bpy.types.Object, direction: Vector) -> float:
+    """World half-width of the segment outline towards ``direction``."""
+    mw3 = obj.matrix_world.to_3x3()
+    local = mw3.inverted_safe() @ direction
+    local.z = 0.0
+    if local.length < 1e-9:
+        return 0.0
+    local.normalize()
+    half = max((abs(c[0] * local.x + c[1] * local.y) for c in obj.bound_box), default=0.0)
+    return half * (mw3 @ local).length
 
 
 def segment_icon_layout(context: bpy.types.Context, obj: bpy.types.Object) -> SegmentIconLayout | None:
@@ -2506,15 +2520,7 @@ def segment_icon_layout(context: bpy.types.Context, obj: bpy.types.Object) -> Se
     if along.dot(billboard_rot @ Vector((0.0, 1.0, 0.0))) < 0.0:
         along = -along
 
-    # Half-width of the segment outline towards ``outward`` (profile extent).
-    local_out = mw.to_3x3().inverted_safe() @ outward
-    local_out.z = 0.0
-    half_width = 0.0
-    if local_out.length > 1e-9:
-        local_out.normalize()
-        for c in obj.bound_box:
-            half_width = max(half_width, abs(c[0] * local_out.x + c[1] * local_out.y))
-        half_width *= (mw.to_3x3() @ local_out).length
+    half_width = segment_half_width(obj, outward)
 
     k = gizmo.icon_view_scale(context, anchor)
     origin = anchor + outward * (half_width + SEGMENT_ROW_GAP * k)
@@ -2943,6 +2949,13 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
             if layout is not None:
                 screen_row = (layout.origin, -layout.along, layout.k)
             port_push = (billboard_rot @ Vector((0.0, 0.0, 1.0))).normalized()
+            seg_axis = (obj.matrix_world.to_3x3() @ Vector((0.0, 0.0, 1.0))).normalized()
+            port_side = -segment_split_side(billboard_rot, seg_axis)
+            port_side_offset = segment_half_width(obj, port_side)
+            cursor_local = obj.matrix_world.inverted() @ context.scene.cursor.location
+            cursor_px = location_3d_to_region_2d(
+                context.region, context.region_data, obj.matrix_world @ Vector((0.0, 0.0, cursor_local.z))
+            ) if context.region is not None and context.region_data is not None else None
 
         row_index = 0
         for config in self.action_configs:
@@ -2983,9 +2996,21 @@ class GizmoMEPActions(bpy.types.GizmoGroup, gizmo.BaseIconActionGroup):
                 if port_push is not None:
                     outward = (start_world - end_world) if endpoint_kind == "START" else (end_world - start_world)
                     outward = outward - port_push * outward.dot(port_push)
+                    port_k = gizmo.icon_view_scale(context, anchor)
+                    pushed = anchor
                     if outward.length > 1e-9:
-                        push = SEGMENT_PORT_ICON_PUSH * gizmo.icon_view_scale(context, anchor)
-                        anchor = anchor + outward.normalized() * push
+                        pushed = anchor + outward.normalized() * (SEGMENT_PORT_ICON_PUSH * port_k)
+                    # Cursor at (or just past) this end: the extend icon sits
+                    # there, so put the port icon beside the end instead.
+                    pushed_px = location_3d_to_region_2d(context.region, context.region_data, pushed)
+                    if (
+                        cursor_px is not None
+                        and pushed_px is not None
+                        and (pushed_px - cursor_px).length
+                        < gizmo.icon_unit_pixels(context) * SEGMENT_PORT_CURSOR_CLEARANCE
+                    ):
+                        pushed = anchor + port_side * (port_side_offset + SEGMENT_PORT_SIDE_GAP * port_k)
+                    anchor = pushed
                 gz.matrix_basis = gizmo.billboarded_at(
                     anchor, billboard_rot, scale=scale * gizmo.icon_view_scale(context, anchor)
                 )

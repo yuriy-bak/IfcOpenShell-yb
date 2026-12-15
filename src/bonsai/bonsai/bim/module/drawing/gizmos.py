@@ -1743,17 +1743,31 @@ ICON_SIZE_MODE_SCREEN = "SCREEN"
 
 def view_pixel_size(context: bpy.types.Context, world_pos: Vector) -> float | None:
     """World length of one region pixel at ``world_pos`` depth, or ``None``
-    when there is no 3D view region (or the point is behind the camera)."""
+    when there is no 3D view region (or the point is behind the camera).
+
+    Computed analytically from the view depth and the projection matrix in
+    double precision. A finite difference over one pixel (project, shift by
+    1 px, unproject) loses most of its digits in single-precision mathutils
+    when the model sits far from the origin, which makes icon sizes jump
+    while zooming."""
     region = context.region
     rv3d = context.region_data
-    if region is None or rv3d is None or region.type != "WINDOW":
+    if region is None or rv3d is None or region.type != "WINDOW" or region.width <= 0:
         return None
-    co = Vector(world_pos)
-    p = location_3d_to_region_2d(region, rv3d, co)
-    if p is None:
+    winmat = rv3d.window_matrix
+    sx = float(winmat[0][0])
+    if sx == 0.0:
         return None
-    q = view3d_utils.region_2d_to_location_3d(region, rv3d, (p.x + 1.0, p.y), co)
-    size = (q - co).length
+    if rv3d.is_perspective:
+        vm = rv3d.view_matrix
+        x, y, z = (float(c) for c in world_pos)
+        row = vm[2]
+        depth = -(float(row[0]) * x + float(row[1]) * y + float(row[2]) * z + float(row[3]))
+        if depth <= 0.0:
+            return None
+        size = 2.0 * depth / (region.width * sx)
+    else:
+        size = 2.0 / (region.width * sx)
     return size if size > 0.0 else None
 
 

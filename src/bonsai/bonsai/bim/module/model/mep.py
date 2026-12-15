@@ -2426,12 +2426,12 @@ class _MEPSegmentEditionMixin:
             self._extend_operator,
             highlight_color,
         )
-        warning_color = gizmo.get_warning_color_from_prefs(tool.Blender.get_addon_preferences())
+        # Same hover colour as every other icon (and the wall split icon).
         self.split_gizmo = self._setup_icon_gizmo(
             "VIEW3D_GT_split",
             default_color,
             self._split_operator,
-            warning_color,
+            highlight_color,
         )
         if context.region is not None:
             type(self)._active_instances[context.region.as_pointer()] = weakref.ref(self)

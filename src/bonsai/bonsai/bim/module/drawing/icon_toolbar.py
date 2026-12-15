@@ -202,7 +202,8 @@ def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, fl
     if not (getattr(overlay, "show_overlays", True) and (overlay.show_text or overlay.show_stats)):
         return None
     region = context.region
-    ui = context.preferences.view.ui_scale or 1.0
+    # System UI scale: Resolution Scale times the display DPI factor (UI_SCALE_FAC).
+    ui = getattr(context.preferences.system, "ui_scale", 0.0) or 1.0
     line_h = 20.0 * ui  # U.widget_unit
     left = 0.0
     area = getattr(context, "area", None)
@@ -215,11 +216,14 @@ def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, fl
     if overlay.show_text:
         obj = getattr(context, "active_object", None)
         lines.append("User Orthographic Meters")
+        names = []
         try:
-            coll = context.view_layer.active_layer_collection.name
+            names.append(context.view_layer.active_layer_collection.name)
         except AttributeError:
-            coll = ""
-        lines.append(f"({context.scene.frame_current}) {coll} | {obj.name if obj else ''}")
+            pass
+        names.extend(c.name for c in (getattr(obj, "users_collection", None) or ())[:1])
+        for coll in names or [""]:
+            lines.append(f"({context.scene.frame_current}) {coll} | {obj.name if obj else ''}")
     n_lines = len(lines) + (9 if overlay.show_stats else 0)
     width = 0.0
     try:
@@ -232,7 +236,7 @@ def _text_info_rect(context: bpy.types.Context) -> tuple[float, float, float, fl
     if overlay.show_stats:
         width = max(width, 180.0 * ui)
     top = _top_limit(context)
-    return (left - 5.0 * ui, top - n_lines * line_h - 0.5 * line_h, left + width * 1.1 + 5.0 * ui, top)
+    return (left - 5.0 * ui, top - n_lines * line_h - 0.5 * line_h, left + width * 1.15 + 10.0 * ui, top)
 
 
 def _selection_points(context: bpy.types.Context) -> list[Vector]:
